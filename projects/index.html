@@ -1,0 +1,23 @@
+---
+layout: default
+title: Projects
+section: projects
+description: "Research, experiments, and things I have built."
+---
+<div class="collection-page">
+  <header class="page-intro"><p class="eyebrow">02 / Projects</p><h1>Research & projects<span class="title-dot">.</span></h1><p>Questions explored, methods developed, and things built.</p></header>
+  <div class="project-list">
+    {% assign projects = site.projects | sort: 'order' %}
+    {% for project in projects %}
+    <article class="project-row">
+      <span class="project-number" aria-hidden="true">{% if forloop.index < 10 %}0{% endif %}{{ forloop.index }}</span>
+      <div>
+        <div class="entry-kicker"><span>{{ project.kind | default: 'Project' | escape }}</span>{% if project.period and project.period != '' %}<span>{{ project.period | escape }}</span>{% endif %}</div>
+        <h2><a href="{{ project.url | relative_url }}">{{ project.title | escape }} <span class="row-arrow" aria-hidden="true">↗</span></a></h2>
+        {% if project.summary and project.summary != '' %}<p class="project-summary">{{ project.summary | escape }}</p>{% endif %}
+        {% if project.tags.size > 0 %}<ul class="tags" aria-label="Topics">{% for tag in project.tags %}<li>{{ tag | escape }}</li>{% endfor %}</ul>{% endif %}
+      </div>
+    </article>
+    {% else %}<p class="empty-state">Project notes will appear here as the work develops.</p>{% endfor %}
+  </div>
+</div>

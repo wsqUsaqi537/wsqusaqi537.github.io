@@ -1,0 +1,26 @@
+---
+layout: default
+---
+<article class="reading-page">
+  <a class="back-link" href="{{ '/projects/' | relative_url }}">← All projects</a>
+  <header class="article-header">
+    <p class="eyebrow">{{ page.kind | default: 'Project' | escape }}</p>
+    <h1>{{ page.title | escape }}</h1>
+    {% if page.summary and page.summary != '' %}<p class="article-deck">{{ page.summary | escape }}</p>{% endif %}
+    {% capture project_facts %}
+      {% if page.period and page.period != '' %}<div><dt>Period</dt><dd>{{ page.period | escape }}</dd></div>{% endif %}
+      {% if page.role and page.role != '' %}<div><dt>Role</dt><dd>{{ page.role | escape }}</dd></div>{% endif %}
+    {% endcapture %}
+    {% assign project_facts = project_facts | strip %}
+    {% if project_facts != '' %}<dl class="project-facts">{{ project_facts }}</dl>{% endif %}
+    {% capture project_links %}
+      {% if page.repository and page.repository != '' %}<a href="{{ page.repository | escape }}">Code ↗</a>{% endif %}
+      {% if page.paper and page.paper != '' %}<a href="{{ page.paper | escape }}">Paper ↗</a>{% endif %}
+      {% if page.demo and page.demo != '' %}<a href="{{ page.demo | escape }}">Demo ↗</a>{% endif %}
+    {% endcapture %}
+    {% assign project_links = project_links | strip %}
+    {% if project_links != '' %}<div class="text-links">{{ project_links }}</div>{% endif %}
+  </header>
+  <div class="prose article-body">{{ content }}</div>
+  <footer class="article-footer"><a href="{{ '/projects/' | relative_url }}">← Back to projects</a></footer>
+</article>

@@ -1,0 +1,17 @@
+# Empty optional fields are hidden automatically.
+name: "Wang Shiqi"
+initials: "Wang"
+headline: "Data Science"
+department: ""
+institution: "Fudan University"
+location: "Shanghai"
+email: ""
+github: "https://github.com/wsqUsaqi537"
+scholar: ""
+cv: ""
+photo: ""
+interests: []
+education: []
+experience: []
+skills: []
+achievements: []

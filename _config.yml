@@ -1,0 +1,36 @@
+# Optional browser title. Leave empty to use the name in _data/profile.yml.
+title: ""
+description: "Personal website of Wang Shiqi — Data Science at Fudan University. Projects and blog."
+lang: en
+timezone: Asia/Shanghai
+url: "https://wsqusaqi537.github.io"
+# Leave empty for username.github.io. For a project site, use /repository-name.
+baseurl: ""
+markdown: kramdown
+highlighter: rouge
+permalink: /blog/:year/:month/:day/:title/
+future: false
+strict_front_matter: true
+collections:
+  projects:
+    output: true
+    permalink: /projects/:name/
+defaults:
+  - scope:
+      path: ""
+      type: posts
+    values:
+      layout: post
+      section: blog
+  - scope:
+      path: ""
+      type: projects
+    values:
+      layout: project
+      section: projects
+exclude:
+  - README.md
+  - Gemfile
+  - Gemfile.lock
+  - vendor
+  - .bundle

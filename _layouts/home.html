@@ -1,0 +1,81 @@
+---
+layout: default
+---
+{% assign person = site.data.profile %}
+<div class="profile-grid">
+  <aside class="identity" aria-label="Personal details">
+    {% if person.photo and person.photo != '' %}
+    <img class="portrait" src="{{ person.photo | relative_url }}" alt="Portrait of {{ person.name | escape }}" width="104" height="104">
+    {% else %}
+    <div class="monogram" aria-hidden="true">{{ person.initials | escape }}</div>
+    {% endif %}
+    <p class="eyebrow">Personal / Academic</p>
+    <h1>{{ person.name | escape }}</h1>
+    {% if person.headline and person.headline != '' %}<p class="headline">{{ person.headline | escape }}</p>{% endif %}
+    <div class="affiliation">
+      {% if person.department and person.department != '' %}<p>{{ person.department | escape }}</p>{% endif %}
+      {% if person.institution and person.institution != '' %}<p>{{ person.institution | escape }}</p>{% endif %}
+      {% if person.location and person.location != '' %}<p class="location">{{ person.location | escape }}</p>{% endif %}
+    </div>
+    {% capture contact_links %}
+      {% if person.email and person.email != '' %}<a href="mailto:{{ person.email | escape }}">Email <span aria-hidden="true">↗</span></a>{% endif %}
+      {% if person.github and person.github != '' %}<a href="{{ person.github | escape }}">GitHub <span aria-hidden="true">↗</span></a>{% endif %}
+      {% if person.scholar and person.scholar != '' %}<a href="{{ person.scholar | escape }}">Google Scholar <span aria-hidden="true">↗</span></a>{% endif %}
+      {% if person.cv and person.cv != '' %}<a href="{{ person.cv | relative_url }}">Curriculum vitae <span aria-hidden="true">↗</span></a>{% endif %}
+    {% endcapture %}
+    {% assign contact_links = contact_links | strip %}
+    {% if contact_links != '' %}<div class="contact-links">{{ contact_links }}</div>{% endif %}
+    {% if person.interests.size > 0 %}
+    <div class="interests">
+      <h2 class="small-heading">Research interests</h2>
+      <ul>{% for interest in person.interests %}<li>{{ interest | escape }}</li>{% endfor %}</ul>
+    </div>
+    {% endif %}
+  </aside>
+  <div class="profile-content">
+    <section class="about section-block" aria-labelledby="about-heading">
+      <p class="eyebrow">01 / Profile & experience</p>
+      <h2 id="about-heading" class="section-title">About me</h2>
+      <div class="prose intro">{{ content }}</div>
+      <div class="text-links"><a href="{{ '/projects/' | relative_url }}">Explore my projects <span aria-hidden="true">→</span></a><a href="{{ '/blog/' | relative_url }}">Read my notebook <span aria-hidden="true">→</span></a></div>
+    </section>
+    {% if person.education.size > 0 %}
+    <section class="section-block" aria-labelledby="education-heading">
+      <h2 id="education-heading" class="section-title">Education</h2>
+      {% for entry in person.education %}
+      <div class="timeline-entry">
+        <p class="entry-date">{{ entry.period | escape }}</p>
+        <h3>{{ entry.institution | escape }}</h3>
+        <p class="entry-role">{{ entry.degree | escape }}</p>
+        {% if entry.details and entry.details != '' %}<p class="muted">{{ entry.details | escape }}</p>{% endif %}
+      </div>
+      {% endfor %}
+    </section>
+    {% endif %}
+    {% if person.experience.size > 0 %}
+    <section class="section-block" aria-labelledby="experience-heading">
+      <h2 id="experience-heading" class="section-title">Experience</h2>
+      {% for entry in person.experience %}
+      <div class="timeline-entry">
+        <p class="entry-date">{{ entry.period | escape }}</p>
+        <h3>{{ entry.organization | escape }}</h3>
+        <p class="entry-role">{{ entry.role | escape }}</p>
+        {% if entry.points.size > 0 %}<ul class="entry-points">{% for point in entry.points %}<li>{{ point | escape }}</li>{% endfor %}</ul>{% endif %}
+      </div>
+      {% endfor %}
+    </section>
+    {% endif %}
+    {% if person.skills.size > 0 %}
+    <section class="section-block" aria-labelledby="skills-heading">
+      <h2 id="skills-heading" class="section-title">Skills</h2>
+      <dl class="skills-list">{% for skill in person.skills %}<div><dt>{{ skill.category | escape }}</dt><dd>{{ skill.items | escape }}</dd></div>{% endfor %}</dl>
+    </section>
+    {% endif %}
+    {% if person.achievements.size > 0 %}
+    <section class="section-block" aria-labelledby="achievements-heading">
+      <h2 id="achievements-heading" class="section-title">Achievements & honors</h2>
+      {% for entry in person.achievements %}<div class="timeline-entry"><p class="entry-date">{{ entry.year | escape }}</p><h3>{{ entry.title | escape }}</h3>{% if entry.details and entry.details != '' %}<p class="muted">{{ entry.details | escape }}</p>{% endif %}</div>{% endfor %}
+    </section>
+    {% endif %}
+  </div>
+</div>

@@ -1,0 +1,15 @@
+---
+layout: default
+---
+<article class="reading-page">
+  <a class="back-link" href="{{ '/blog/' | relative_url }}">← All writing</a>
+  <header class="article-header">
+    <p class="eyebrow">Notebook{% if page.sample %} / Sample entry{% endif %}</p>
+    <h1>{{ page.title | escape }}</h1>
+    {% if page.description and page.description != '' %}<p class="article-deck">{{ page.description | escape }}</p>{% endif %}
+    <div class="article-meta"><time datetime="{{ page.date | date_to_xmlschema }}">{{ page.date | date: '%B %d, %Y' }}</time><span>{{ site.data.profile.name | escape }}</span></div>
+    {% if page.tags.size > 0 %}<ul class="tags" aria-label="Topics">{% for tag in page.tags %}<li>{{ tag | escape }}</li>{% endfor %}</ul>{% endif %}
+  </header>
+  <div class="prose article-body">{{ content }}</div>
+  <footer class="article-footer"><a href="{{ '/blog/' | relative_url }}">← Back to the notebook</a></footer>
+</article>
