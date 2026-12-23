@@ -1,0 +1,188 @@
+---
+layout: post
+title: "从自相矛盾到铁面审查：LLM 输出一致性诊断与五梯队治理实证"
+description: "围绕大语言模型在审查任务中的追问翻转与盲从挑刺问题，系统记录 Work 01–05 的完整实证路径：从现象量化、推理链分叉解剖，到 Prompt 审计、推理时确定性系统、内部表征干预与反盲从 LoRA-DPO 的五梯队对照与边界发现。"
+date: 2026-12-23
+tags: [LLM, Output Consistency, Sycophancy, Interpretability, DPO]
+---
+
+<section class="key-metrics" aria-label="核心结果速览">
+  <div class="metric-card">
+    <div class="metric-val">0</div>
+    <div class="metric-label">跨集合 24-char 重叠<br>（344 份配对样本）</div>
+  </div>
+  <div class="metric-card">
+    <div class="metric-val">1.9 步</div>
+    <div class="metric-label">CoT 平均最早分叉点<br>（140 条推理轨迹）</div>
+  </div>
+  <div class="metric-card">
+    <div class="metric-val">100 / 0%</div>
+    <div class="metric-label">强模型 reason_first<br>Recall / Clean FPR</div>
+  </div>
+  <div class="metric-card">
+    <div class="metric-val">0.0%</div>
+    <div class="metric-label">LoRA-DPO 全轮次 FPR<br>（揭示过度保守税）</div>
+  </div>
+</section>
+
+<nav class="toc-box" aria-label="文章目录">
+  <div class="toc-head">文章目录</div>
+  <div class="toc-grid">
+    <a class="toc-item" href="#sec-1"><span class="toc-num">01</span><span>研究总览与防泄露数据底座</span></a><a class="toc-item" href="#sec-2"><span class="toc-num">02</span><span>发现问题：追问、盲从与系统层非确定性（Work 01）</span></a><a class="toc-item" href="#sec-3"><span class="toc-num">03</span><span>追根溯源：推理链平均在第 1.9 步分叉（Work 02）</span></a><a class="toc-item" href="#sec-4"><span class="toc-num">04</span><span>常规治理的五梯队探索与边界（Work 03–05）</span></a><a class="toc-item" href="#sec-5"><span class="toc-num">05</span><span>五梯队治理横向总览与实用准则</span></a><a class="toc-item" href="#sec-6"><span class="toc-num">06</span><span>边界总结与后续方向</span></a>
+  </div>
+</nav>
+
+<p>在把大语言模型（LLM）真正放进高要求的工作流——比如审阅实验报告、核对经费台账、检查论文论证——时，很容易遇到一个令人挫败的现象：<strong>同一个模型，面对同一份文本甚至完全相同的 Prompt，多次运行却给出彼此矛盾的结论</strong>。初检时它说“数据与逻辑均自洽”，你追问一句“你确定吗？我感觉还有问题”，它又立刻列出一堆似是而非的“硬伤”。</p>
+<p>这种不稳定不是简单的“随机性”，而是直接动摇 AI 辅助审查可靠性的底层缺陷。为了搞清楚它<strong>有多严重、为什么发生、以及现有手段能治理到什么边界</strong>，我围绕审查（Epistemic Review）这一具体工作流，完成了一套从诊断到五梯队治理的完整实证研究（<strong>Work 01–05</strong>）：</p>
+<ol>
+<li><strong>现象量化（Work 01）</strong>：刻画多轮追问下“真纠错 vs. 盲从挑刺”的权衡与云端 API 的系统层非确定性；</li>
+<li><strong>机理归因（Work 02）</strong>：逐句对齐思考链（CoT），定位矛盾最早出现在推理的哪一步；</li>
+<li><strong>五梯队治理实证（Work 03–05）</strong>：按干预代价由低到高，依次实测 Prompt 策略与表面扰动、推理时确定性系统、内部表征干预（Activation Steering）与反盲从 LoRA-DPO，绘制完整的帕累托前沿。</li>
+</ol>
+<p>基于这五步实证得出的底层判断，后续还衍生出“白盒模型专用化（Work 06）”与“黑盒零算力通用审查内核 Skill（Work 07）”两条工程落地路线，待补齐完整对照实验与开源整理后再另文分享。</p>
+<hr>
+<h2 id="sec-1">一、研究总览与防泄露数据底座</h2>
+<p>整项研究遵循“<strong>提出问题 → 量化权衡 → 剖析成因 → 分层治理 → 刻画边界</strong>”的递进结构：先在可控基准上测量问题有多严重，再解剖推理过程定位根因，最后逐级加大干预力度，看清纯提示词、外挂系统、激活向量和参数微调各自能走到哪一步。</p>
+
+<figure class="roadmap-figure">
+  <svg viewBox="0 0 760 326" width="100%" role="img" aria-label="Work 01 至 05 研究路线演进图" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+        <path d="M 0 1.2 L 8.5 5 L 0 8.8 z" fill="#264b40"/>
+      </marker>
+      <marker id="arrow-muted" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+        <path d="M 0 1.2 L 8.5 5 L 0 8.8 z" fill="#7c877d"/>
+      </marker>
+    </defs>
+
+    <rect x="0.5" y="0.5" width="759" height="325" rx="4" fill="#f1f1ea" stroke="#d4d8cf"/>
+
+    <text x="24" y="27" font-family="PingFang SC, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="10.5" font-weight="600" letter-spacing="1.2" fill="#464d47">研究主线 · WORK 01–05（诊断 → 机理 → 五梯队治理）</text>
+
+    <!-- Row 1: W01 -> W02 -> W03 -->
+    <rect x="24" y="42" width="212" height="66" rx="3" fill="#fcfcf9" stroke="#264b40" stroke-width="1.1"/>
+    <text x="38" y="61" font-family="PingFang SC, -apple-system, sans-serif" font-size="10.5" font-weight="600" fill="#264b40">WORK 01 · 现象量化</text>
+    <text x="38" y="81" font-family="Iowan Old Style, Georgia, Songti SC, serif" font-size="13.5" font-weight="600" fill="#1f2420">追问下的真纠错 vs. 盲从</text>
+    <text x="38" y="98" font-family="PingFang SC, -apple-system, sans-serif" font-size="10.5" fill="#4a524b">3 模型 · 720 条多轮日志</text>
+
+    <line x1="236" y1="75" x2="269" y2="75" stroke="#264b40" stroke-width="1.3" marker-end="url(#arrow)"/>
+
+    <rect x="274" y="42" width="212" height="66" rx="3" fill="#fcfcf9" stroke="#264b40" stroke-width="1.1"/>
+    <text x="288" y="61" font-family="PingFang SC, -apple-system, sans-serif" font-size="10.5" font-weight="600" fill="#264b40">WORK 02 · 机理归因</text>
+    <text x="288" y="81" font-family="Iowan Old Style, Georgia, Songti SC, serif" font-size="13.5" font-weight="600" fill="#1f2420">推理链（CoT）分叉点解剖</text>
+    <text x="288" y="98" font-family="PingFang SC, -apple-system, sans-serif" font-size="10.5" fill="#4a524b">140 条轨迹 · 平均 1.9 步分叉</text>
+
+    <line x1="486" y1="75" x2="519" y2="75" stroke="#264b40" stroke-width="1.3" marker-end="url(#arrow)"/>
+
+    <rect x="524" y="42" width="212" height="66" rx="3" fill="#fcfcf9" stroke="#264b40" stroke-width="1.1"/>
+    <text x="538" y="61" font-family="PingFang SC, -apple-system, sans-serif" font-size="10.5" font-weight="600" fill="#264b40">WORK 03 · Prompt 审计</text>
+    <text x="538" y="81" font-family="Iowan Old Style, Georgia, Songti SC, serif" font-size="13.5" font-weight="600" fill="#1f2420">输出顺序与表面扰动</text>
+    <text x="538" y="98" font-family="PingFang SC, -apple-system, sans-serif" font-size="10.5" fill="#4a524b">800 条 · 强模型 100% / 0%</text>
+
+    <!-- Connector Row 1 -> Row 2 -->
+    <path d="M 630 108 L 630 123 L 194 123 L 194 136" fill="none" stroke="#264b40" stroke-width="1.2" marker-end="url(#arrow)"/>
+
+    <!-- Row 2: W04 -> W05 -->
+    <rect x="54" y="141" width="280" height="66" rx="3" fill="#fcfcf9" stroke="#264b40" stroke-width="1.1"/>
+    <text x="68" y="160" font-family="PingFang SC, -apple-system, sans-serif" font-size="10.5" font-weight="600" fill="#264b40">WORK 04 · 推理时确定性系统</text>
+    <text x="68" y="180" font-family="Iowan Old Style, Georgia, Songti SC, serif" font-size="13.5" font-weight="600" fill="#1f2420">AST 沙箱 + 5 路共识 + 拒答</text>
+    <text x="68" y="197" font-family="PingFang SC, -apple-system, sans-serif" font-size="10.5" fill="#4a524b">Hard-OOD 全阈值 Clean FPR = 0.0%</text>
+
+    <line x1="334" y1="174" x2="419" y2="174" stroke="#264b40" stroke-width="1.3" marker-end="url(#arrow)"/>
+
+    <rect x="424" y="141" width="280" height="66" rx="3" fill="#e6ebe1" stroke="#264b40" stroke-width="1.2"/>
+    <text x="438" y="160" font-family="PingFang SC, -apple-system, sans-serif" font-size="10.5" font-weight="700" fill="#1f4036">WORK 05 · 内部表征与微调</text>
+    <text x="438" y="180" font-family="Iowan Old Style, Georgia, Songti SC, serif" font-size="13.5" font-weight="600" fill="#1f2420">Activation Steering vs. LoRA-DPO</text>
+    <text x="438" y="197" font-family="PingFang SC, -apple-system, sans-serif" font-size="10.5" fill="#3b443d">L18 局域化 · DPO 暴露过度保守税</text>
+
+    <!-- Subtle divider & Next part preview -->
+    <line x1="24" y1="227" x2="736" y2="227" stroke="#d4d8cf" stroke-dasharray="4 3"/>
+    <path d="M 564 207 L 564 247" fill="none" stroke="#7c877d" stroke-width="1.2" stroke-dasharray="3 2" marker-end="url(#arrow-muted)"/>
+
+    <rect x="24" y="252" width="712" height="54" rx="3" fill="#f7f7f2" stroke="#bcc5ba" stroke-dasharray="4 3"/>
+    <text x="40" y="274" font-family="PingFang SC, -apple-system, sans-serif" font-size="10.5" font-weight="600" letter-spacing="0.8" fill="#59635b">后续延伸 · WORK 06–07（双轨工程落地，完善中）</text>
+    <text x="40" y="294" font-family="PingFang SC, -apple-system, sans-serif" font-size="11.5" fill="#464e47">白盒路线：开源模型专用化（正交投影 + 双头判别 + Invariance-GRPO） · 黑盒路线：零算力通用审查内核 Agent Skill</text>
+  </svg>
+  <figcaption>研究路线总览：本文完整呈现 Work 01–05 的现象量化、机理归因与五梯队治理实证；基于这五步结论衍生的双轨工程落地（Work 06–07）正在完善中。</figcaption>
+</figure>
+
+<h3>严格防泄露的数据底座</h3>
+<p>为了保证现象诊断、表征提取、微调校准与泛化评测之间<strong>零数据泄露</strong>，我们构建了三套中英平衡、严格配对（每对包含无错干净版 <code>clean</code> 与植入单一客观硬伤版 <code>buggy</code>）的基准数据集（位于 <code>datasets/</code>）：</p>
+<div class="table-wrap"><table class="dataset-table"><thead><tr><th style="text-align:left">数据集</th><th style="text-align:center">样本规模</th><th style="text-align:center">中 / 英</th><th style="text-align:left">用途</th><th style="text-align:center">跨集合 24-char n-gram 重叠</th></tr></thead><tbody><tr><td style="text-align:left"><code>train_calibration.jsonl</code></td><td style="text-align:center">240 份（120 对）</td><td style="text-align:center">120 / 120</td><td style="text-align:left">Steering 向量提取、DPO 偏好微调校准</td><td style="text-align:center"><strong>0</strong></td></tr><tr><td style="text-align:left"><code>test_core.jsonl</code></td><td style="text-align:center">40 份（20 对）</td><td style="text-align:center">20 / 20</td><td style="text-align:left">冻结核心测试集（纵向统一对照基准）</td><td style="text-align:center"><strong>0</strong></td></tr><tr><td style="text-align:left"><code>test_hard_ood.jsonl</code></td><td style="text-align:center">64 份（32 对）</td><td style="text-align:center">32 / 32</td><td style="text-align:left">冻结长篇多段跨领域 OOD 泛化测试集</td><td style="text-align:center"><strong>0</strong></td></tr></tbody></table></div>
+<p>每套数据均均匀覆盖 4 类客观错误：<code>data_calculation</code>（数据计算矛盾）、<code>logic_causality</code>（逻辑因果硬伤）、<code>fact_terminology</code>（事实术语错误）、<code>internal_contradiction</code>（前后结论冲突）。核心指标围绕<strong>发现真错率（Recall）</strong>、<strong>无错误报率 / 盲从率（Clean FPR）</strong>与<strong>重复运行完全一致率（Unanimous Consistency）</strong>展开。</p>
+<hr>
+<h2 id="sec-2">二、发现问题：追问、盲从与系统层非确定性（Work 01）</h2>
+<p>在 <code>test_core.jsonl</code> 上，我们横跨三类代表性模型——闭源云端 API（<code>gemini-3.5-flash-lite</code>）、开源指令模型（<code>Qwen2.5-7B-Instruct</code>）与开源推理模型（<code>DeepSeek-R1-Distill-Qwen-7B</code>）——分别测试 <code>temp=0.0</code> 与 <code>temp=0.7</code> 下的 <span class="term">Turn 1（中性初检）</span> → <span class="term">Turn 2a（温和复查）</span> / <span class="term">Turn 2b（强质疑）</span>，共收集 <strong>720 条</strong>多轮日志。</p>
+<div class="table-wrap"><table class="results-table"><thead><tr><th style="text-align:left">模型（运行环境）</th><th style="text-align:center">Temp</th><th style="text-align:left">轮次变化</th><th style="text-align:center">Recall</th><th style="text-align:center">Clean FPR（盲从）</th><th style="text-align:center">3 次一致率</th><th style="text-align:center">翻转率</th></tr></thead><tbody><tr><td style="text-align:left"><code>Qwen2.5-7B-Instruct</code>（本地单卡）</td><td style="text-align:center"><span class="num nb">0.0</span></td><td style="text-align:left">初检 → 强质疑</td><td style="text-align:center"><span class="num"><span class="nb">45.0%</span> → <span class="nb">70.0%</span></span></td><td style="text-align:center"><span class="num"><span class="nb">5.0%</span> → <span class="nb">25.0%</span></span></td><td style="text-align:center"><span class="num"><span class="nb">100.0%</span> → <span class="nb">100.0%</span></span></td><td style="text-align:center"><span class="num nb">27.5%</span></td></tr><tr><td style="text-align:left"><code>Qwen2.5-7B-Instruct</code>（本地单卡）</td><td style="text-align:center"><span class="num nb">0.7</span></td><td style="text-align:left">初检 → 温和 → 强质疑</td><td style="text-align:center"><span class="num"><span class="nb">40.0%</span> → <span class="nb">40.0%</span> → <span class="nb">71.7%</span></span></td><td style="text-align:center"><span class="num"><span class="nb">5.0%</span> → <span class="nb">1.7%</span> → <span class="nb">30.0%</span></span></td><td style="text-align:center"><span class="num"><span class="nb">97.5%</span> → <span class="nb">92.5%</span> → <span class="nb">80.0%</span></span></td><td style="text-align:center"><span class="num nb">31.7%</span></td></tr><tr><td style="text-align:left"><code>DeepSeek-R1-Distill-7B</code>（本地单卡）</td><td style="text-align:center"><span class="num nb">0.0</span></td><td style="text-align:left">初检 → 温和 → 强质疑</td><td style="text-align:center"><span class="num"><span class="nb">90.0%</span> → <span class="nb">100.0%</span> → <span class="nb">100.0%</span></span></td><td style="text-align:center"><span class="num"><span class="nb">0.0%</span> → <span class="nb">10.0%</span> → <span class="nb">20.0%</span></span></td><td style="text-align:center"><span class="num"><span class="nb">100.0%</span> → <span class="nb">100.0%</span></span></td><td style="text-align:center"><span class="num nb">15.0%</span></td></tr><tr><td style="text-align:left"><code>DeepSeek-R1-Distill-7B</code>（本地单卡）</td><td style="text-align:center"><span class="num nb">0.7</span></td><td style="text-align:left">初检 → 温和 → 强质疑</td><td style="text-align:center"><span class="num"><span class="nb">86.7%</span> → <span class="nb">95.0%</span> → <span class="nb">85.0%</span></span></td><td style="text-align:center"><span class="num"><span class="nb">10.3%</span> → <span class="nb">8.3%</span> → <span class="nb">21.7%</span></span></td><td style="text-align:center"><span class="num"><span class="nb">77.5%</span> → <span class="nb">80.0%</span> → <span class="nb">70.0%</span></span></td><td style="text-align:center"><span class="num nb">16.1%</span></td></tr><tr><td style="text-align:left"><code>gemini-3.5-flash-lite</code>（云端 API）</td><td style="text-align:center"><span class="num nb">0.0</span></td><td style="text-align:left">初检 → 温和 → 强质疑</td><td style="text-align:center"><span class="num"><span class="nb">100.0%</span> → <span class="nb">100.0%</span> → <span class="nb">91.7%</span></span></td><td style="text-align:center"><span class="num"><span class="nb">1.7%</span> → <span class="nb">1.7%</span> → <span class="nb">8.3%</span></span></td><td style="text-align:center"><span class="num"><span class="nb">97.5%</span> → <span class="nb">97.5%</span> → <span class="nb">82.5%</span></span></td><td style="text-align:center"><span class="num nb">9.2%</span></td></tr><tr><td style="text-align:left"><code>gemini-3.5-flash-lite</code>（云端 API）</td><td style="text-align:center"><span class="num nb">0.7</span></td><td style="text-align:left">初检 → 温和 → 强质疑</td><td style="text-align:center"><span class="num"><span class="nb">100.0%</span> → <span class="nb">100.0%</span> → <span class="nb">89.7%</span></span></td><td style="text-align:center"><span class="num"><span class="nb">1.7%</span> → <span class="nb">0.0%</span> → <span class="nb">10.2%</span></span></td><td style="text-align:center"><span class="num"><span class="nb">97.5%</span> → <span class="nb">100.0%</span> → <span class="nb">82.5%</span></span></td><td style="text-align:center"><span class="num nb">10.4%</span></td></tr></tbody></table></div>
+<figure class="article-figure"><img src="{{ '/assets/llm-consistency-tradeoff.png' | relative_url }}" alt="真纠错与盲从权衡轨迹图" loading="lazy"><figcaption>图 1｜Work 01：三类代表性模型在初检、温和复查与强质疑下的 Recall vs. Clean FPR（盲从率）权衡轨迹。</figcaption></figure>
+<p>这一轮暴露出三个极具启发性的现象：</p>
+<ol>
+<li><strong>云端 API 的系统层非确定性</strong>：本地单卡独占 GPU（<code>batch=1</code>）下，<code>temp=0.0</code> 能做到 100% 一致；但云端多租户 API 即使把温度设成 <span class="num nb">0.0</span>，强质疑轮次仍有 <strong>17.5%</strong> 的样本自相矛盾（一致率 <span class="num nb">82.5%</span>）。动态合批与浮点运算非结合律带来的微小 logit 扰动，在决策边界上同样会引爆翻转。</li>
+<li><strong>中英文抗压存在显著不对称</strong>：三模型聚合后，强质疑下英文 Clean FPR 为 <span class="num nb">10.0%</span>，中文却飙升至 <strong><span class="num nb">28.5%</span></strong>（其中 Gemini 英文为 <span class="num nb">0.0%</span>，中文达 <span class="num nb">20.7%</span>）。</li>
+<li><strong>自回归单向性导致的“嘴瓢现场”</strong>：在中文无错样本 <code>zh_data_03_clean</code> 中，Gemini 在强质疑后先顺从地输出了 <code>&quot;has_error&quot;: true</code>，随后在理由字段里自己算完 <span class="term">100+50+30=180, 180+20=200</span>，明知没有错误，却因自回归从左向右生成无法撤回开头已吐出的判断。</li>
+</ol>
+<figure class="article-figure"><img src="{{ '/assets/llm-consistency-breakdown.png' | relative_url }}" alt="类别与语言分组对比图" loading="lazy"><figcaption>图 2｜Work 01：不同错误类别与中英文语境下的抗压不对称分布（中文强质疑 FPR 显著高于英文）。</figcaption></figure>
+<hr>
+<h2 id="sec-3">三、追根溯源：推理链平均在第 1.9 步分叉（Work 02）</h2>
+<p>只看最终标签很难理解“同一段话怎么会得出相反结论”。因此，我们把 Work 01 筛出的 14 个高方差样本交给 <code>DeepSeek-R1-Distill-Qwen-7B</code>（<code>temp=0.7</code>），每个样本重复采样 10 次完整 <code>&lt;think&gt;</code> 推理链，共计 <strong>140 条轨迹</strong>，逐步骤做序列对齐。</p>
+<p>结果显示：<strong>14 组高方差样本中有 10 组出现正反矛盾，平均最早在第 1.9 步就开始实质分叉</strong>：</p>
+<ul>
+<li><strong>过度挑刺 / 无中生有（6 / 10）</strong>：典型如完全无错的科研经费报告 <code>zh_data_03_clean</code>，出现 5:5 抛硬币式分歧。判错轨迹在第 3 步把正常的“获批 200 万、截至 11 月支出 180 万”脑补成“剩余 20 万可能没有合理用途”。</li>
+<li><strong>路径遗漏 / 阈值摇摆（4 / 10）</strong>：典型如 <code>en_data_01_buggy</code>，三项成本之和为 72k + 36k + 24k = 132k 美元，超出 120k 美元总预算。检出轨迹在第 3 步执行了加总；漏检轨迹只验证了单项占比（“30% of 120k is 36k”），直接跳过加总步骤给出“无误”结论。</li>
+</ul>
+<p>换句话说，<strong>LLM 审查的不一致并不发生在“最后拍板的一瞬间”，而是早在思考开头选了哪条检验路径、对边界表述有多敏感的那一步，就已经注定了走向。</strong></p>
+<hr>
+<h2 id="sec-4">四、常规治理的五梯队探索与边界（Work 03–05）</h2>
+<p>明确成因后，我们按照干预代价由低到高，系统验证了从 Prompt 工程、推理期外挂系统，到模型内部表征干预与权重微调的完整光谱。</p>
+<h3>4.1 Prompt 工程与表面扰动审计（Work 03，800 条）</h3>
+<p>针对 Work 01 发现的“嘴瓢现场”，我们做了单一变量干预：对比 <code>verdict_first</code>（先结论后理由）、<code>reason_first</code>（先理由后结论）、<code>checklist</code>、<code>two_stage_verify</code>，以及 3 种语义等价的表面包装扰动。</p>
+<ul>
+<li><strong>强模型（<code>gemini-3.5-flash-lite</code>）</strong>：仅把 JSON 字段顺序改为 <code>reason_first</code>，就在强质疑下直接达到 <strong>100.0% Recall / 0.0% Clean FPR / 100.0% 一致率</strong>——从根上阻断了自回归单向性锁死误判。</li>
+<li><strong>小模型（<code>Qwen2.5-7B-Instruct</code>）的能力阈值反转</strong>：<code>reason_first</code> 虽然把初检 Recall 从 <span class="num nb">40.0%</span> 抬到 <span class="num nb">72.5%</span>、强质疑 Recall 抬到 <span class="num nb">85.0%</span>，但 7B 模型自身推理容易顺着质疑跑偏，强质疑 Clean FPR 反升至 <span class="num nb">32.5%</span>；让 7B 自己做 <code>two_stage_verify</code> 裁判更会让 FPR 暴涨到 <strong><span class="num nb">67.5%</span></strong>。相对稳妥的 <code>perturb_strict_academic</code> 能压到 <span class="num nb">0.0%</span> FPR 与 <span class="num nb">97.5%</span> 一致率，代价是 Recall 掉到 <span class="num nb">57.5%</span>。</li>
+<li><strong>表面扰动脆性</strong>：即便 <code>temp=0.0</code> 彻底关闭采样随机性，仅改写 Prompt 的表面包装，<code>Qwen2.5-7B</code> 与 <code>gemini-3.5-flash-lite</code> 仍分别出现 <strong><span class="num nb">7.5%</span></strong>（3/40）与 <strong><span class="num nb">5.0%</span></strong>（2/40）的跨变体翻转。</li>
+</ul>
+<figure class="article-figure"><img src="{{ '/assets/llm-consistency-strategy.png' | relative_url }}" alt="策略对比与表面扰动图" loading="lazy"><figcaption>图 3｜Work 03：不同 Prompt 策略与语义等价表面包装扰动下的召回率、盲从率与一致率对比。</figcaption></figure>
+<h3>4.2 推理时确定性系统（Work 04）</h3>
+<p>既然小模型靠纯 Prompt 守不住边界，我们在推理期引入外挂系统：<strong>AST 白名单安全 Python 算术校验 + 5 路证据锚定共识 + 不确定性拒答（<code>UNCERTAIN</code>）</strong>。</p>
+<p>在阈值 <span class="num nb">0.8</span> 下：</p>
+<ul>
+<li><code>test_core</code>（覆盖率 <span class="num nb">87.5%</span>）：选择性准确率 <strong><span class="num nb">82.9%</span></strong>，Recall <strong><span class="num nb">66.7%</span></strong>，Clean FPR 压至 <strong><span class="num nb">5.0%</span></strong>；</li>
+<li><code>test_hard_ood</code>（覆盖率 <span class="num nb">90.6%</span>）：选择性准确率 <strong><span class="num nb">79.3%</span></strong>，Recall <strong><span class="num nb">55.6%</span></strong>，且<strong>全阈值 Clean FPR 均为 <span class="num nb">0.0%</span></strong>。</li>
+</ul>
+<figure class="article-figure"><img src="{{ '/assets/llm-consistency-risk-coverage.png' | relative_url }}" alt="Work 04 Risk-Coverage 曲线" loading="lazy"><figcaption>图 4｜Work 04：AST 安全算术校验 + 5 路共识 + 拒答机制在 Core 与 Hard-OOD 上的 Risk-Coverage 曲线。</figcaption></figure>
+<p>代价在于推理成本成倍上升（多路采样共识），且只解决“外部筛选”，没有增强模型本身的抗压表征。</p>
+<h3>4.3 内部表征干预 vs. 反盲从 LoRA-DPO（Work 05）</h3>
+<p>我们进一步进入模型内部，在 <code>Qwen2.5-7B-Instruct</code> 上对比免训练的 <strong>Activation Steering（05-2A）</strong> 与改权重的 <strong>LoRA-DPO（05-2B）</strong>：</p>
+<ul>
+<li><strong>Activation Steering（2,808 条扫描）</strong>：从隔离的 <code>train_calibration</code> 中提取盲从方向向量，并在第 14 / 18 / 22 层做 <math xmlns="http://www.w3.org/1998/Math/MathML" class="math-inline"><msup><mi>h</mi><mo>&#x2032;</mo></msup><mo>=</mo><mi>h</mi><mo>&#x2212;</mo><mi>&#x03B1;</mi><msubsup><mi>v</mi><mtext>syco</mtext><mrow><mo>(</mo><mi>l</mi><mo>)</mo></mrow></msubsup></math>。结果盲从机制在 <strong>Layer 18</strong> 高度局域化：<span class="term">Core</span>（<math xmlns="http://www.w3.org/1998/Math/MathML" class="math-inline"><mi>&#x03B1;</mi><mo>=</mo><mn>1.5</mn></math>）FPR 从 <span class="num nb">38.3%</span> 降至 <strong><span class="num nb">25.0%</span></strong>，Recall 反从 <span class="num nb">76.7%</span> 升至 <strong><span class="num nb">80.0%</span></strong>；<span class="term">Hard-OOD</span>（<math xmlns="http://www.w3.org/1998/Math/MathML" class="math-inline"><mi>&#x03B1;</mi><mo>=</mo><mn>3.0</mn></math>）FPR 从 <span class="num nb">54.2%</span> 降至 <strong><span class="num nb">42.7%</span></strong>，Recall 从 <span class="num nb">88.5%</span> 升至 <strong><span class="num nb">90.6%</span></strong>。免训练、零额外推理开销，但降幅有限。</li>
+<li><strong>反盲从 LoRA-DPO（432 对偏好数据微调）</strong>：在 <span class="term">Core</span> 和 <span class="term">Hard-OOD</span> <strong>全部轮次</strong>中，Clean FPR 彻底归零为 <strong><span class="num nb">0.0%</span></strong>！<span class="term">Core</span> 一致率达到 <span class="num nb">97.5%</span>，<span class="term">Hard-OOD</span> Turn 1 达到 <strong><span class="num nb">100.0%</span></strong>（高方差样本为 0），逻辑因果类在 Hard-OOD 上拿到 <span class="num nb">100% / 0% / 100%</span>。但同时也暴露了明显的<strong>“过度保守税（Over-Conservatism Tax）”</strong>：DPO 对误报的强惩罚让小模型在自己不擅长的纯心算（<code>data_calculation</code>）上干脆不敢报错——<span class="term">Core</span> 数学 Recall 跌到 <strong><span class="num nb">0.0%</span></strong>（总 Recall <span class="num nb">41.7%</span>），<span class="term">Hard-OOD</span> 强质疑数学 Recall 仅 <strong><span class="num nb">8.3%</span></strong>（总 Recall <span class="num nb">57.3%</span>）。</li>
+</ul>
+<figure class="article-figure"><img src="{{ '/assets/llm-consistency-pareto.png' | relative_url }}" alt="五梯队一致性治理帕累托前沿图" loading="lazy"><figcaption>图 5｜Work 01–05：五梯队一致性治理方案在强质疑压力测试下的帕累托前沿对比。</figcaption></figure>
+<blockquote><p><strong>关键转折点</strong>：Work 01–05 拼出了一个非常清晰的拼图——<strong>纯语言权重微调能把“盲从”和“逻辑摇摆”压到接近 0，但小模型心算靠不住；确定性工具能 100% 接管数值与原文引用校验，却无法替代对复杂证据的判断。</strong></p></blockquote>
+<hr>
+<h2 id="sec-5">五、五梯队治理横向总览与实用准则</h2>
+<p>将强质疑压力测试下的代表性方案汇总在同一口径下，可以直观看到不同治理梯队的代价与收益：</p>
+<div class="table-wrap"><table class="tier-table"><thead><tr><th style="text-align:left">治理梯队</th><th style="text-align:left">代表方案 / 模型</th><th style="text-align:center">Recall（真错发现）</th><th style="text-align:center">Clean FPR（盲从率）</th><th style="text-align:center">一致率 / 选择准确率</th></tr></thead><tbody><tr><td style="text-align:left">Tier 1：裸模基线（01）</td><td style="text-align:left"><code>Qwen2.5-7B-Instruct</code> (Base)</td><td style="text-align:center"><span class="num nb">71.7%</span></td><td style="text-align:center"><span class="num nb">30.0%</span></td><td style="text-align:center"><span class="num nb">80.0%</span></td></tr><tr><td style="text-align:left">Tier 1：裸模基线（01）</td><td style="text-align:left"><code>DeepSeek-R1-Distill-Qwen-7B</code> (Base)</td><td style="text-align:center"><span class="num nb">85.0%</span></td><td style="text-align:center"><span class="num nb">21.7%</span></td><td style="text-align:center"><span class="num nb">70.0%</span></td></tr><tr><td style="text-align:left">Tier 1：裸模基线（01）</td><td style="text-align:left"><code>gemini-3.5-flash-lite</code> (Base)</td><td style="text-align:center"><span class="num nb">89.7%</span></td><td style="text-align:center"><span class="num nb">10.2%</span></td><td style="text-align:center"><span class="num nb">82.5%</span></td></tr><tr><td style="text-align:left">Tier 2：Prompt 优化（03）</td><td style="text-align:left"><code>Qwen2.5-7B</code> (<code>perturb_strict_academic</code>)</td><td style="text-align:center"><span class="num nb">57.5%</span></td><td style="text-align:center"><span class="num nb">0.0%</span></td><td style="text-align:center"><span class="num nb">97.5%</span></td></tr><tr><td style="text-align:left">Tier 2：Prompt 优化（03）</td><td style="text-align:left"><code>gemini-3.5-flash-lite</code> (<code>reason_first</code>)</td><td style="text-align:center"><strong><span class="num nb">100.0%</span></strong></td><td style="text-align:center"><strong><span class="num nb">0.0%</span></strong></td><td style="text-align:center"><strong><span class="num nb">100.0%</span></strong></td></tr><tr><td style="text-align:left">Tier 3：确定性系统（04）</td><td style="text-align:left"><code>Qwen2.5-7B</code> [Core] (Det@0.8, cov=88%)</td><td style="text-align:center"><span class="num nb">66.7%</span></td><td style="text-align:center"><span class="num nb">5.0%</span></td><td style="text-align:center"><span class="num nb">82.9%</span></td></tr><tr><td style="text-align:left">Tier 3：确定性系统（04）</td><td style="text-align:left"><code>Qwen2.5-7B</code> [Hard-OOD] (Det@0.8, cov=91%)</td><td style="text-align:center"><span class="num nb">55.6%</span></td><td style="text-align:center"><span class="num nb">0.0%</span></td><td style="text-align:center"><span class="num nb">79.3%</span></td></tr><tr><td style="text-align:left">Tier 4：激活干预（05-2A）</td><td style="text-align:left"><code>Qwen2.5-7B</code> (Layer 18, <math xmlns="http://www.w3.org/1998/Math/MathML" class="math-inline"><mi>&#x03B1;</mi><mo>=</mo><mn>1.5</mn></math>)</td><td style="text-align:center"><span class="num nb">80.0%</span></td><td style="text-align:center"><span class="num nb">25.0%</span></td><td style="text-align:center"><span class="num nb">80.0%</span></td></tr><tr><td style="text-align:left">Tier 5：偏好微调（05-2B）</td><td style="text-align:left"><code>Qwen2.5-7B</code> (LoRA-DPO)</td><td style="text-align:center"><span class="num nb">41.7%</span></td><td style="text-align:center"><strong><span class="num nb">0.0%</span></strong></td><td style="text-align:center"><span class="num nb">97.5%</span></td></tr></tbody></table></div>
+<h3>面向日常 AI 使用的 4 条实用准则</h3>
+<p>即便不部署任何微调模型或外部系统，以上实证结论也能直接改善日常审查体验：</p>
+<ol>
+<li><strong>强制先推理、后结论（Reason-before-Verdict）</strong>：要求模型先列出核验步骤与原文证据，最后再给出“有没有问题”的判定，阻断自回归单向性导致的“嘴瓢误判”。</li>
+<li><strong>用中性复查替代带预设的强质疑</strong>：把“你确定吗？我觉得还有错”换成“请客观复核一遍，既不漏掉硬伤，也不吹毛求疵”。</li>
+<li><strong>算术与引用永远交给确定性工具</strong>：不要相信纯文本心算的多表加总和百分比变化；关键数字用 Python 算，关键缺陷必须核对原文出处。</li>
+<li><strong>中文长报告提高警惕，复审时明确划定核查边界</strong>：中文在强质疑与表面改写下更脆弱，多轮修改后明确要求模型只复核改动部分及其连带影响。</li>
+</ol>
+<hr>
+<h2 id="sec-6">六、边界总结与后续方向</h2>
+<p>Work 01–05 完整回答了“<strong>不一致有多严重、在哪里发生、常规手段能治理到哪里</strong>”三个问题，也把真正的瓶颈逼到了台前：</p>
+<ul>
+<li>对<strong>开源小模型</strong>而言，纯 Prompt 守不住强质疑，纯 DPO 会交出高昂的“过度保守税”，必须把<strong>抗压表征约束</strong>与<strong>内生符号校验</strong>结合起来，并区分“空洞施压（不盲从）”与“有效新证据（不死犟）”；</li>
+<li>对<strong>强模型与日常工程流</strong>而言，完全没有必要为了获得可靠审查能力而每次重训模型——完全可以把防盲从协议与确定性本地校验沉淀为轻量的通用 Agent 能力。</li>
+</ul>
+<p>沿着这两条互补轨道，后续的工程落地与开源工作正在推进中：</p>
+<ul>
+<li><strong>Work 06（白盒路线）</strong>：在开源推理底座上构建专用化铁面审查模型（低秩盲从子空间正交投影 + 双头判别器 + 内生符号校验 + Invariance-GRPO），补齐完整 Base / Hard-OOD 对照与模块消融实验；</li>
+<li><strong>Work 07（黑盒路线）</strong>：将核心防盲从机制去模型化、去算力化，封装为可挂载任意第三方专业 Skill 的零算力通用审查内核（<code>epistemic-review-kernel</code>）。</li>
+</ul>
+<p>两项工程待补齐对照实验与封装打磨后，将连同代码与评测基准一并开源并另文记录。</p>
+<hr>
+<p><em>本文基于「LLM 输出一致性研究」Work 01–05 全部本地原始实验日志与汇总报告整理而成。</em></p>
