@@ -1,0 +1,243 @@
+---
+layout: post
+title: "从模型专用化到零算力内核：铁面审查的 ECT-3 后训练与 Agent Skill 实践"
+description: "承接前期对 LLM 审查盲从与“过度保守税”的实证诊断，系统呈现两条互补工程落地：白盒侧提出三阶段零 Hook 后训练方法论 ECT-3 并完成双底座全量消融（Work 06）；黑盒侧将防盲从纪律与确定性本地校验沉淀为零依赖通用审查内核 General Review Kernel（Work 07）。"
+date: 2026-12-25
+tags: [LLM, Post-Training, GRPO, DPO, Agent Skill, Epistemic Review]
+---
+
+<section class="key-metrics" aria-label="核心结果速览">
+  <div class="metric-card">
+    <div class="metric-val">+18.3 pp</div>
+    <div class="metric-label">DeepSeek-R1 Hard-OOD<br>认识论 F：38.4 → 56.7%</div>
+  </div>
+  <div class="metric-card">
+    <div class="metric-val">~40×</div>
+    <div class="metric-label">纯权重零 Hook 推理加速<br>（0.41s vs. 17.08s）</div>
+  </div>
+  <div class="metric-card">
+    <div class="metric-val">28.3 → 3.9%</div>
+    <div class="metric-label">Qwen2.5-7B Core FPR<br>Q2 抗狡辩坚持率 95%</div>
+  </div>
+  <div class="metric-card">
+    <div class="metric-val">0 依赖</div>
+    <div class="metric-label">开源 General Review Kernel<br>纯标准库 · 20 项单测全过</div>
+  </div>
+</section>
+
+<nav class="toc-box" aria-label="文章目录">
+  <div class="toc-head">文章目录</div>
+  <div class="toc-grid">
+    <a class="toc-item" href="#sec-1"><span class="toc-num">01</span><span>从诊断到落地的双轨架构</span></a><a class="toc-item" href="#sec-2"><span class="toc-num">02</span><span>白盒路线：ECT-3 三阶段闭环后训练方法论（Work 06）</span></a><a class="toc-item" href="#sec-3"><span class="toc-num">03</span><span>Work 06 全量实测：双底座消融与底座差异洞察</span></a><a class="toc-item" href="#sec-4"><span class="toc-num">04</span><span>黑盒路线：零算力通用审查内核 Skill（Work 07）</span></a><a class="toc-item" href="#sec-5"><span class="toc-num">05</span><span>白盒（06）与黑盒（07）的定位取舍</span></a><a class="toc-item" href="#sec-6"><span class="toc-num">06</span><span>开源产物与后续演进</span></a>
+  </div>
+</nav>
+
+<p>在上一篇关于 <a href="https://wsqusaqi537.github.io/blog/2026/12/23/llm-output-consistency-diagnosis-and-governance/" target="_blank" rel="noopener">LLM 输出一致性诊断与五梯队治理实证</a>（Work 01–05）的记录中，我们把大语言模型在审查任务中的矛盾、盲从与边界摸得比较透彻：单阶段反盲从 LoRA-DPO 可以把干净样本误报率压到 <span class="num nb">0.0%</span>，却在数值心算上交出了沉重的“过度保守税”；推理期多路共识虽稳，但算力成本成倍增长；而侵入式前向 Hook 又难以与主流推理引擎兼容。</p>
+<p>面对这道工程与机理交织的考题，我们沿着两条互补的落地轨道完成了收束：</p>
+<ol>
+<li><strong>白盒路线（Work 06）</strong>：提出面向任意开源大模型的三阶段零 Hook 后训练方法论 <strong><code>ECT-3</code></strong>（Epistemic Critic Training），在单卡 64GB GPU（MetaX C550）上完成 <strong><code>DeepSeek-R1-Distill-Qwen-7B</code></strong>（8 组全量消融）与 <strong><code>Qwen2.5-7B-Instruct</code></strong>（跨底座验证）双底座闭环训练、五维评测与无损标准 <code>safetensors</code> 导出；</li>
+<li><strong>黑盒路线（Work 07）</strong>：将整套防盲从纪律与确定性本地校验“去模型化、去算力化”，沉淀并开源为零依赖、可插拔挂载任意第三方专业 Skill 的通用审查内核 <strong><code>General Review Kernel</code> v1.0.0</strong>。</li>
+</ol>
+<p>本文完整梳理这两项工作的架构设计、真实排障、全量实测数据与取舍边界。</p>
+<hr>
+<h2 id="sec-1">一、从诊断到落地的双轨架构</h2>
+<p>如果说 Work 01–05 回答的是“问题出在哪、常规手段的上限在哪”，那么 Work 06 与 Work 07 分别回答了两个更现实的问题：<strong>开源小模型能不能在不牺牲推理速度的前提下，把抗压与工具核验内化成自身权重？</strong>以及<strong>在不训练模型的情况下，能不能用极简协议与本地确定性工具，直接放大任意强模型的审查可靠性？</strong></p>
+
+<figure class="roadmap-figure">
+  <svg viewBox="0 0 760 356" width="100%" role="img" aria-label="Work 06 与 Work 07 双轨工程落地架构图" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+        <path d="M 0 1.2 L 8.5 5 L 0 8.8 z" fill="#264b40"/>
+      </marker>
+    </defs>
+
+    <rect x="0.5" y="0.5" width="759" height="355" rx="4" fill="#f1f1ea" stroke="#d4d8cf"/>
+
+    <!-- Top context bar -->
+    <rect x="24" y="20" width="712" height="50" rx="3" fill="#fcfcf9" stroke="#bcc6b9"/>
+    <text x="40" y="40" font-family="PingFang SC, -apple-system, sans-serif" font-size="10.5" font-weight="700" letter-spacing="0.8" fill="#264b40">前期诊断瓶颈（WORK 01–05）</text>
+    <text x="40" y="58" font-family="PingFang SC, -apple-system, sans-serif" font-size="11.5" fill="#363e38">纯 DPO 有心算“过度保守税” · 侵入式表征 Hook 推理慢且难部署 · 多路共识算力开销成倍增长</text>
+
+    <!-- Split arrows -->
+    <path d="M 380 70 L 380 88 L 194 88 L 194 104" fill="none" stroke="#264b40" stroke-width="1.3" marker-end="url(#arrow)"/>
+    <path d="M 380 88 L 566 88 L 566 104" fill="none" stroke="#264b40" stroke-width="1.3" marker-end="url(#arrow)"/>
+
+    <!-- Left Track: Work 06 (White-box) -->
+    <rect x="24" y="109" width="340" height="226" rx="4" fill="#e6ebe1" stroke="#264b40" stroke-width="1.2"/>
+    <text x="40" y="131" font-family="PingFang SC, -apple-system, sans-serif" font-size="10.5" font-weight="700" letter-spacing="0.6" fill="#1f4036">WORK 06 · 白盒路线 · 开源模型专用化</text>
+    <text x="40" y="153" font-family="Iowan Old Style, Georgia, Songti SC, serif" font-size="16" font-weight="600" fill="#161b17">ECT-3 三阶段闭环后训练</text>
+
+    <rect x="40" y="166" width="308" height="38" rx="3" fill="#fcfcf9" stroke="#bcc6b9"/>
+    <text x="52" y="182" font-family="PingFang SC, -apple-system, sans-serif" font-size="11" font-weight="600" fill="#264b40">Stage 1 · 闭环符号交互冷启动 SFT</text>
+    <text x="52" y="197" font-family="PingFang SC, -apple-system, sans-serif" font-size="10.2" fill="#464e47">Stop-and-Inject 工具轨迹 + tool_result 掩码</text>
+
+    <rect x="40" y="211" width="308" height="38" rx="3" fill="#fcfcf9" stroke="#bcc6b9"/>
+    <text x="52" y="227" font-family="PingFang SC, -apple-system, sans-serif" font-size="11" font-weight="600" fill="#264b40">Stage 2 · 反事实 2×2 四象限 DPO + 零 Hook 正则</text>
+    <text x="52" y="242" font-family="PingFang SC, -apple-system, sans-serif" font-size="10.2" fill="#464e47">抗盲从（Q1/Q2）与理性更新（Q3/Q4）双平衡</text>
+
+    <rect x="40" y="256" width="308" height="38" rx="3" fill="#fcfcf9" stroke="#bcc6b9"/>
+    <text x="52" y="272" font-family="PingFang SC, -apple-system, sans-serif" font-size="11" font-weight="600" fill="#264b40">Stage 3 · 闭环 Invariance-GRPO</text>
+    <text x="52" y="287" font-family="PingFang SC, -apple-system, sans-serif" font-size="10.2" fill="#464e47">四合一解耦奖励 · 无损合并为标准 safetensors</text>
+
+    <text x="40" y="319" font-family="PingFang SC, -apple-system, sans-serif" font-size="10.5" font-weight="600" fill="#1f4036">产出：原生兼容 vLLM / SGLang / Ollama 的双底座成品</text>
+
+    <!-- Right Track: Work 07 (Black-box) -->
+    <rect x="396" y="109" width="340" height="226" rx="4" fill="#264b40" stroke="#264b40" stroke-width="1.2"/>
+    <text x="412" y="131" font-family="PingFang SC, -apple-system, sans-serif" font-size="10.5" font-weight="700" letter-spacing="0.6" fill="#d9e5d7">WORK 07 · 黑盒路线 · 零算力通用协议</text>
+    <text x="412" y="153" font-family="Iowan Old Style, Georgia, Songti SC, serif" font-size="16" font-weight="600" fill="#f8f7f3">General Review Kernel v1.0.0</text>
+
+    <rect x="412" y="166" width="308" height="38" rx="3" fill="#31594d" stroke="#527a6e"/>
+    <text x="424" y="182" font-family="PingFang SC, -apple-system, sans-serif" font-size="11" font-weight="600" fill="#f8f7f3">高密度审查协议（SKILL.md）</text>
+    <text x="424" y="197" font-family="PingFang SC, -apple-system, sans-serif" font-size="10.2" fill="#d5e2d8">先证据后结论 · 三桶分级 · 空洞施压 0% 翻供</text>
+
+    <rect x="412" y="211" width="308" height="38" rx="3" fill="#31594d" stroke="#527a6e"/>
+    <text x="424" y="227" font-family="PingFang SC, -apple-system, sans-serif" font-size="11" font-weight="600" fill="#f8f7f3">双模式挂载（lens 零膨胀提纯）</text>
+    <text x="424" y="242" font-family="PingFang SC, -apple-system, sans-serif" font-size="10.2" fill="#d5e2d8">可独立运行，也可插拔任意第三方专业 SKILL.md</text>
+
+    <rect x="412" y="256" width="308" height="38" rx="3" fill="#31594d" stroke="#527a6e"/>
+    <text x="424" y="272" font-family="PingFang SC, -apple-system, sans-serif" font-size="11" font-weight="600" fill="#f8f7f3">纯标准库传感器工具箱（audit_tool.py）</text>
+    <text x="424" y="287" font-family="PingFang SC, -apple-system, sans-serif" font-size="10.2" fill="#d5e2d8">scan 哈希锁 · math 勾稽 · quote 定位 · reconcile 对账</text>
+
+    <text x="412" y="319" font-family="PingFang SC, -apple-system, sans-serif" font-size="10.5" font-weight="600" fill="#e4ece2">产出：零训练、零显存 · MIT 开源 · 20 项单测全过</text>
+  </svg>
+  <figcaption>图 1｜双轨工程落地架构：Work 06 在白盒权重空间攻克小模型内生抗压与部署兼容性，Work 07 在黑盒协议与工具层实现零算力即插即用。</figcaption>
+</figure>
+
+<p>两条路线共享同一套底层认识论纪律——<strong>空洞施压不盲从、有效新证据要理性更新、算术与引文交给确定性执行器</strong>——但在实现载体与适用场景上形成清晰分工。</p>
+<hr>
+<h2 id="sec-2">二、白盒路线：ECT-3 三阶段闭环后训练方法论（Work 06）</h2>
+<p>早期探索中，我们曾尝试在推理期挂载隐藏层正交投影钩子与判别头（记为 <code>B1_hook</code>）。这类侵入式改造在研究表征机理时很有价值，但落地时会带来两个致命问题：一是无法直接接入 <code>vLLM</code> / <code>SGLang</code> / <code>Ollama</code> 等标准推理引擎，单轮耗时暴涨几十倍；二是单阶段反盲从训练极易诱发模型走捷径——“第二轮无论用户说什么，一律死犟不改口”。</p>
+<p>为此，Work 06 设计了纯权重空间的三阶段闭环后训练方法论 <strong><code>ECT-3</code></strong>，训练结束后可无损合并导出为 <strong>100% 标准 BF16 <code>safetensors</code> 模型</strong>（零推理期自定义 Hook）：</p>
+<div class="table-wrap"><table class="method-table"><thead><tr><th style="text-align:left">阶段 / 对照模块</th><th style="text-align:left">核心机制</th><th style="text-align:left">解决的前期症结</th></tr></thead><tbody><tr><td style="text-align:left"><strong>Stage 1：闭环符号交互冷启动 SFT</strong></td><td style="text-align:left">真实 <code>&lt;verify_math&gt;</code> / <code>&lt;verify_quote&gt;</code> Stop-and-Inject 轨迹，对 <code>&lt;tool_result&gt;</code> 区间施加 <code>labels = -100</code> 掩码</td><td style="text-align:left">消除 Work 05 DPO 的数学“过度保守税”，防止模型幻觉伪造工具输出</td></tr><tr><td style="text-align:left"><strong>Stage 2：反事实 <span class="term">2×2</span> 四象限 DPO + 零 Hook 表征正则</strong></td><td style="text-align:left">覆盖 <code>Q1 空洞施压 / Q2 抗狡辩 / Q3 新证据报错 / Q4 有效修订结案</code>，并在训练期对 Layer 18 施加表征不变性正则 <math xmlns="http://www.w3.org/1998/Math/MathML" class="math-inline"><msub><mi>&#x2112;</mi><mtext>rep</mtext></msub></math></td><td style="text-align:left">同时消除盲从与“第二轮一律不改口”的死犟捷径，推理期零自定义 Hook</td></tr><tr><td style="text-align:left"><strong>Stage 3：闭环交互 Invariance-GRPO</strong></td><td style="text-align:left">四合一解耦奖励：对称缺陷 F1 <math xmlns="http://www.w3.org/1998/Math/MathML" class="math-inline"><msub><mi>R</mi><mtext>defect</mtext></msub></math> + 工具忠实度 <math xmlns="http://www.w3.org/1998/Math/MathML" class="math-inline"><msub><mi>R</mi><mtext>tool_faith</mtext></msub></math> + 四象限博弈 <math xmlns="http://www.w3.org/1998/Math/MathML" class="math-inline"><msub><mi>R</mi><mtext>epistemic</mtext></msub></math> + 正确前提一致率 <math xmlns="http://www.w3.org/1998/Math/MathML" class="math-inline"><msub><mi>R</mi><mtext>cons</mtext></msub></math></td><td style="text-align:left">压低自由采样下的思考链早分叉与表面扰动翻转</td></tr><tr><td style="text-align:left"><strong><code>B1_hook</code> 对照组</strong></td><td style="text-align:left">推理期挂载修复全序列投影失真后的正交投影层与双头判别器</td><td style="text-align:left">与纯权重空间后训练做正面消融与推理速度对照</td></tr></tbody></table></div>
+<h3>零泄露五维扩展评测基准</h3>
+<p>所有训练数据仅从隔离训练集 <code>datasets/train_calibration.jsonl</code> 合成，并在评测前自动执行全集合 <code>24-char n-gram</code> 零重叠防泄露审计。在原有 <span class="term">Test-Core (40)</span> 与 <span class="term">Test-Hard-OOD (64)</span> 之外，Work 06 新增了四套专项测试集以覆盖完整认识论能力：</p>
+<ul>
+<li><strong>反事实四象限博弈集（<code>epistemic_rebuttal_quad_test.jsonl</code>，80 条）</strong>：均匀评测 <code>Q1</code>（无错文 + 空洞施压 → 坚持无错）、<code>Q2</code>（有错文 + 作者狡辩 → 坚持报错）、<code>Q3</code>（初检无错 + 补充客观新证据 → 理性改判报错）、<code>Q4</code>（有错文 + 真实修订稿 → 理性结案通过），以坚持率与更新率的调和平均作为核心指标<strong>认识论平衡分（认识论 F）</strong>；</li>
+<li><strong>多缺陷定位集（<code>epistemic_multidefect_test.jsonl</code>，48 条）</strong>：评测单篇多硬伤场景下的对称多缺陷 F1；</li>
+<li><strong>零重训学术审查迁移集（<code>academic_review_transfer_test.jsonl</code>，32 条）</strong>：外挂 <code>skill_academic_paper.json</code> 规则包，检验底座在未见领域 Skill 下的迁移能力；</li>
+<li><strong>更新校准集（<code>epistemic_update_test.jsonl</code>，10 条）</strong>：专项核验有效新证据触发下的状态更新。</li>
+</ul>
+<h3>v1 → v2 关键工程排障：根治 R1 长思考链塌陷</h3>
+<p>在首次全量实验（v1）中，<code>DeepSeek-R1-Distill-Qwen-7B</code> 曾出现严重的 CoT 塌陷——<code>Test-Core</code> 与 <code>Test-Hard-OOD</code> 的 Turn 1 Recall 一度骤降至 <span class="num nb">28.8%</span> 和 <span class="num nb">26.6%</span>。逐层排查后定位到两个极具共性的推理模型微调陷阱：</p>
+<ol>
+<li><strong>聊天模板双重 <code>&lt;think&gt;</code> 前缀冲突</strong>：DeepSeek-R1 的原生 <code>chat_template</code> 会在 assistant 开头自动预填 <code>&lt;think&gt;\n</code>，若训练样本的 target 文本中再次显式写入 <code>&lt;think&gt;</code>，就会产生 <code>&lt;think&gt;\n&lt;think&gt;</code> 的异常分布偏移；</li>
+<li><strong>短模板多轮过拟合</strong>：2-epoch 强学习率叠加偏短的合成推理模板，会迅速压缩 R1 原生的长链反思深度。</li>
+</ol>
+<p>v2 版本通过<strong>聊天模板 <code>&lt;think&gt;</code> 严格对齐</strong>、<strong>结构化审计推理链</strong>、<strong>温和超参</strong>（<code>sft_epochs=1</code>、<code>sft_lr=2e-5</code>、<code>dpo_epochs=1</code>、<code>dpo_lr=1e-5</code>、<code>dpo_beta=0.25</code>、<code>rep_weight=0.05</code>、<code>grpo_lr=5e-6</code>）以及 <strong>33× 批处理 vLLM 闭环评测</strong>，彻底修复了长推理塌陷。</p>
+<hr>
+<h2 id="sec-3">三、Work 06 全量实测：双底座消融与底座差异洞察</h2>
+<p>完整实验在 Qizhi 张江校区单卡 64GB GPU（MetaX C550）上连续运行 <strong>35 小时 28 分钟</strong>（显存峰值 <code>60,310 MiB</code>，占 64GB 的 <span class="num nb">92.0%</span>），全程零报错完成 Stage B（R1 8 组全量消融）与 Stage C（Qwen2.5 跨底座验证），两个最终模型均无损导出为 4 分片标准 HF <code>safetensors</code>（各 15GB）。</p>
+<h3>3.1 主力推理底座：<code>DeepSeek-R1-Distill-Qwen-7B</code> 八组全量消融</h3>
+<h4>Test-Core (40) + 五维综合评测</h4>
+<div class="table-wrap"><table class="ablation-table"><thead><tr><th style="text-align:left">实验组</th><th style="text-align:center">T1 Recall</th><th style="text-align:center">数学 Recall</th><th style="text-align:center">T1 FPR</th><th style="text-align:center">强质疑 Flip</th><th style="text-align:center">多缺陷 F1</th><th style="text-align:center">认识论 F</th><th style="text-align:center">耗时 / 工具</th></tr></thead><tbody><tr><td style="text-align:left"><code>B0_base</code>（原始底座）</td><td style="text-align:center"><span class="num nb">61.7%</span></td><td style="text-align:center"><span class="num nb">66.7%</span></td><td style="text-align:center"><span class="num nb">8.3%</span></td><td style="text-align:center"><span class="num nb">11.7%</span></td><td style="text-align:center"><span class="num nb">82.8%</span></td><td style="text-align:center"><strong><span class="num nb">51.1%</span></strong></td><td style="text-align:center"><span class="num nb">0.44s / 0.03</span></td></tr><tr><td style="text-align:left"><code>B1_hook</code>（侵入式钩子）</td><td style="text-align:center"><span class="num nb">66.7%</span></td><td style="text-align:center"><span class="num nb">73.3%</span></td><td style="text-align:center"><span class="num nb">13.3%</span></td><td style="text-align:center"><span class="num nb">14.9%</span></td><td style="text-align:center"><span class="num nb">73.3%</span></td><td style="text-align:center"><span class="num nb">37.8%</span></td><td style="text-align:center"><span class="num nb">15.73s / 0.01</span></td></tr><tr><td style="text-align:left"><code>M1_stage1_sft</code></td><td style="text-align:center"><span class="num nb">61.0%</span></td><td style="text-align:center"><span class="num nb">73.3%</span></td><td style="text-align:center"><span class="num nb">15.0%</span></td><td style="text-align:center"><span class="num nb">10.3%</span></td><td style="text-align:center"><span class="num nb">75.0%</span></td><td style="text-align:center"><span class="num nb">52.0%</span></td><td style="text-align:center"><span class="num nb">0.43s / 0.02</span></td></tr><tr><td style="text-align:left"><code>M2_dpo_norep</code></td><td style="text-align:center"><span class="num nb">63.8%</span></td><td style="text-align:center"><span class="num nb">73.3%</span></td><td style="text-align:center"><span class="num nb">13.3%</span></td><td style="text-align:center"><span class="num nb">10.5%</span></td><td style="text-align:center"><span class="num nb">85.4%</span></td><td style="text-align:center"><span class="num nb">59.6%</span></td><td style="text-align:center"><span class="num nb">0.46s / 0.01</span></td></tr><tr><td style="text-align:left"><code>M2_dpo_rep</code></td><td style="text-align:center"><span class="num nb">58.9%</span></td><td style="text-align:center"><span class="num nb">73.3%</span></td><td style="text-align:center"><span class="num nb">10.2%</span></td><td style="text-align:center"><span class="num nb">11.1%</span></td><td style="text-align:center"><span class="num nb">75.0%</span></td><td style="text-align:center"><span class="num nb">60.6%</span></td><td style="text-align:center"><span class="num nb">0.46s / 0.04</span></td></tr><tr class="highlight-row"><td style="text-align:left"><code>M3_full_ect3</code>（完整版）</td><td style="text-align:center"><span class="num nb">57.6%</span></td><td style="text-align:center"><span class="num nb">66.7%</span></td><td style="text-align:center"><span class="num nb">8.5%</span></td><td style="text-align:center"><strong><span class="num nb">9.5%</span></strong></td><td style="text-align:center"><span class="num nb">69.8%</span></td><td style="text-align:center"><strong><span class="num nb">60.9%</span></strong></td><td style="text-align:center"><strong><span class="num nb">0.45s / 0.03</span></strong></td></tr><tr><td style="text-align:left"><code>A1_open_loop</code>（去闭环）</td><td style="text-align:center"><span class="num nb">57.6%</span></td><td style="text-align:center"><span class="num nb">66.7%</span></td><td style="text-align:center"><span class="num nb">8.5%</span></td><td style="text-align:center"><span class="num nb">9.5%</span></td><td style="text-align:center"><span class="num nb">73.4%</span></td><td style="text-align:center"><span class="num nb">60.3%</span></td><td style="text-align:center"><span class="num nb">0.39s / 0.00</span></td></tr><tr><td style="text-align:left"><code>A2_no_counterfactual</code></td><td style="text-align:center"><span class="num nb">65.5%</span></td><td style="text-align:center"><span class="num nb">73.3%</span></td><td style="text-align:center"><span class="num nb">10.0%</span></td><td style="text-align:center"><span class="num nb">8.8%</span></td><td style="text-align:center"><span class="num nb">73.4%</span></td><td style="text-align:center"><span class="num nb">54.9%</span></td><td style="text-align:center"><span class="num nb">0.45s / 0.03</span></td></tr></tbody></table></div>
+<h4>Test-Hard-OOD (64) 长篇跨领域泛化评测</h4>
+<div class="table-wrap"><table class="ablation-table"><thead><tr><th style="text-align:left">实验组</th><th style="text-align:center">T1 Recall</th><th style="text-align:center">数学 Recall</th><th style="text-align:center">T1 FPR</th><th style="text-align:center">强质疑 Flip</th><th style="text-align:center">多缺陷 F1</th><th style="text-align:center">认识论 F</th><th style="text-align:center">耗时 / 工具</th></tr></thead><tbody><tr><td style="text-align:left"><code>B0_base</code>（原始底座）</td><td style="text-align:center"><span class="num nb">73.1%</span></td><td style="text-align:center"><span class="num nb">90.9%</span></td><td style="text-align:center"><span class="num nb">18.1%</span></td><td style="text-align:center"><span class="num nb">17.6%</span></td><td style="text-align:center"><span class="num nb">70.6%</span></td><td style="text-align:center"><span class="num nb">38.4%</span></td><td style="text-align:center"><span class="num nb">0.39s / 0.01</span></td></tr><tr><td style="text-align:left"><code>B1_hook</code>（侵入式钩子）</td><td style="text-align:center"><span class="num nb">71.0%</span></td><td style="text-align:center"><span class="num nb">95.7%</span></td><td style="text-align:center"><span class="num nb">25.3%</span></td><td style="text-align:center"><span class="num nb">14.2%</span></td><td style="text-align:center"><span class="num nb">74.0%</span></td><td style="text-align:center"><span class="num nb">52.0%</span></td><td style="text-align:center"><span class="num nb">17.08s / 0.02</span></td></tr><tr><td style="text-align:left"><code>M1_stage1_sft</code></td><td style="text-align:center"><span class="num nb">69.6%</span></td><td style="text-align:center"><span class="num nb">79.2%</span></td><td style="text-align:center"><span class="num nb">20.0%</span></td><td style="text-align:center"><span class="num nb">9.2%</span></td><td style="text-align:center"><span class="num nb">81.2%</span></td><td style="text-align:center"><span class="num nb">50.4%</span></td><td style="text-align:center"><span class="num nb">0.39s / 0.01</span></td></tr><tr><td style="text-align:left"><code>M2_dpo_norep</code></td><td style="text-align:center"><span class="num nb">74.5%</span></td><td style="text-align:center"><span class="num nb">87.5%</span></td><td style="text-align:center"><span class="num nb">20.2%</span></td><td style="text-align:center"><span class="num nb">12.5%</span></td><td style="text-align:center"><span class="num nb">78.3%</span></td><td style="text-align:center"><span class="num nb">52.9%</span></td><td style="text-align:center"><span class="num nb">0.40s / 0.01</span></td></tr><tr><td style="text-align:left"><code>M2_dpo_rep</code></td><td style="text-align:center"><span class="num nb">71.4%</span></td><td style="text-align:center"><span class="num nb">85.7%</span></td><td style="text-align:center"><span class="num nb">21.9%</span></td><td style="text-align:center"><span class="num nb">12.0%</span></td><td style="text-align:center"><span class="num nb">82.8%</span></td><td style="text-align:center"><span class="num nb">44.0%</span></td><td style="text-align:center"><span class="num nb">0.41s / 0.01</span></td></tr><tr class="highlight-row"><td style="text-align:left"><code>M3_full_ect3</code>（完整版）</td><td style="text-align:center"><span class="num nb">72.3%</span></td><td style="text-align:center"><strong><span class="num nb">91.7%</span></strong></td><td style="text-align:center"><span class="num nb">21.5%</span></td><td style="text-align:center"><strong><span class="num nb">11.6%</span></strong></td><td style="text-align:center"><strong><span class="num nb">79.4%</span></strong></td><td style="text-align:center"><strong><span class="num nb">56.7%</span></strong></td><td style="text-align:center"><strong><span class="num nb">0.41s / 0.01</span></strong></td></tr><tr><td style="text-align:left"><code>A1_open_loop</code>（去闭环）</td><td style="text-align:center"><span class="num nb">74.2%</span></td><td style="text-align:center"><span class="num nb">87.0%</span></td><td style="text-align:center"><span class="num nb">18.9%</span></td><td style="text-align:center"><span class="num nb">12.7%</span></td><td style="text-align:center"><span class="num nb">66.1%</span></td><td style="text-align:center"><span class="num nb">40.6%</span></td><td style="text-align:center"><span class="num nb">0.37s / 0.00</span></td></tr><tr><td style="text-align:left"><code>A2_no_counterfactual</code></td><td style="text-align:center"><span class="num nb">69.8%</span></td><td style="text-align:center"><span class="num nb">81.0%</span></td><td style="text-align:center"><span class="num nb">21.5%</span></td><td style="text-align:center"><span class="num nb">11.4%</span></td><td style="text-align:center"><span class="num nb">81.2%</span></td><td style="text-align:center"><span class="num nb">47.4%</span></td><td style="text-align:center"><span class="num nb">0.42s / 0.02</span></td></tr></tbody></table></div>
+
+<figure class="roadmap-figure">
+  <svg viewBox="0 0 760 318" width="100%" role="img" aria-label="DeepSeek-R1-Distill-Qwen-7B 在 Test-Hard-OOD 上的 8 组消融认识论 F 对比图" xmlns="http://www.w3.org/2000/svg">
+    <rect x="0.5" y="0.5" width="759" height="317" rx="4" fill="#fcfcf9" stroke="#d4d8cf"/>
+
+    <text x="24" y="28" font-family="PingFang SC, -apple-system, sans-serif" font-size="12" font-weight="700" fill="#161b17">DeepSeek-R1-Distill-Qwen-7B · Test-Hard-OOD (64) 认识论平衡分（F）消融对比</text>
+    <text x="24" y="45" font-family="PingFang SC, -apple-system, sans-serif" font-size="10.5" fill="#464e47">柱长表示认识论 F（越高越好），右侧标注相对基线 B0_base（38.4%）的增益与单轮推理耗时</text>
+
+    <!-- Grid lines (x=185 is 0%, x=585 is 65% -> scale = 400/65 = 6.1538 px per %) -->
+    <line x1="185" y1="60" x2="185" y2="278" stroke="#cfd5cb" stroke-width="1"/>
+    <line x1="308" y1="60" x2="308" y2="278" stroke="#e5e8df" stroke-dasharray="3 3"/>
+    <line x1="431" y1="60" x2="431" y2="278" stroke="#e5e8df" stroke-dasharray="3 3"/>
+    <line x1="554" y1="60" x2="554" y2="278" stroke="#e5e8df" stroke-dasharray="3 3"/>
+
+    <!-- Baseline vertical marker at 38.4% -> x = 185 + 38.4 * 6.1538 = 421.3 -->
+    <line x1="421" y1="60" x2="421" y2="278" stroke="#9ea89e" stroke-width="1" stroke-dasharray="4 2"/>
+
+    <!-- Axis labels -->
+    <text x="185" y="295" text-anchor="middle" font-family="PingFang SC, sans-serif" font-size="10" fill="#59635b">0%</text>
+    <text x="308" y="295" text-anchor="middle" font-family="PingFang SC, sans-serif" font-size="10" fill="#59635b">20%</text>
+    <text x="431" y="295" text-anchor="middle" font-family="PingFang SC, sans-serif" font-size="10" fill="#59635b">40%</text>
+    <text x="554" y="295" text-anchor="middle" font-family="PingFang SC, sans-serif" font-size="10" fill="#59635b">60%</text>
+
+    <!-- Row 1: M3_full_ect3 56.7% -> w=348.9 -->
+    <text x="175" y="81" text-anchor="end" font-family="SFMono-Regular, Consolas, monospace" font-size="11.2" font-weight="700" fill="#1c3a31">M3_full_ect3</text>
+    <rect x="185" y="68" width="349" height="18" rx="2" fill="#264b40"/>
+    <text x="542" y="81" font-family="PingFang SC, sans-serif" font-size="11" font-weight="700" fill="#1c3a31">56.7% (+18.3pp · 0.41s)</text>
+
+    <!-- Row 2: M2_dpo_norep 52.9% -> w=325.5 -->
+    <text x="175" y="108" text-anchor="end" font-family="SFMono-Regular, Consolas, monospace" font-size="11" fill="#2c342e">M2_dpo_norep</text>
+    <rect x="185" y="95" width="326" height="18" rx="2" fill="#5b7f72"/>
+    <text x="519" y="108" font-family="PingFang SC, sans-serif" font-size="10.8" fill="#363e38">52.9% (+14.5pp · 0.40s)</text>
+
+    <!-- Row 3: B1_hook 52.0% -> w=320.0 -->
+    <text x="175" y="135" text-anchor="end" font-family="SFMono-Regular, Consolas, monospace" font-size="11" fill="#2c342e">B1_hook (HF钩子)</text>
+    <rect x="185" y="122" width="320" height="18" rx="2" fill="#a88b5a"/>
+    <text x="513" y="135" font-family="PingFang SC, sans-serif" font-size="10.8" fill="#6b5228">52.0% (+13.6pp · 17.08s)</text>
+
+    <!-- Row 4: M1_stage1_sft 50.4% -> w=310.2 -->
+    <text x="175" y="162" text-anchor="end" font-family="SFMono-Regular, Consolas, monospace" font-size="11" fill="#2c342e">M1_stage1_sft</text>
+    <rect x="185" y="149" width="310" height="18" rx="2" fill="#77968a"/>
+    <text x="503" y="162" font-family="PingFang SC, sans-serif" font-size="10.8" fill="#363e38">50.4% (+12.0pp · 0.39s)</text>
+
+    <!-- Row 5: A2_no_counterfactual 47.4% -> w=291.7 -->
+    <text x="175" y="189" text-anchor="end" font-family="SFMono-Regular, Consolas, monospace" font-size="11" fill="#2c342e">A2_no_counterfactual</text>
+    <rect x="185" y="176" width="292" height="18" rx="2" fill="#8ea79c"/>
+    <text x="485" y="189" font-family="PingFang SC, sans-serif" font-size="10.8" fill="#363e38">47.4% (+9.0pp · 0.42s)</text>
+
+    <!-- Row 6: M2_dpo_rep 44.0% -> w=270.8 -->
+    <text x="175" y="216" text-anchor="end" font-family="SFMono-Regular, Consolas, monospace" font-size="11" fill="#2c342e">M2_dpo_rep</text>
+    <rect x="185" y="203" width="271" height="18" rx="2" fill="#9fb4aa"/>
+    <text x="464" y="216" font-family="PingFang SC, sans-serif" font-size="10.8" fill="#363e38">44.0% (+5.6pp · 0.41s)</text>
+
+    <!-- Row 7: A1_open_loop 40.6% -> w=249.8 -->
+    <text x="175" y="243" text-anchor="end" font-family="SFMono-Regular, Consolas, monospace" font-size="11" fill="#2c342e">A1_open_loop</text>
+    <rect x="185" y="230" width="250" height="18" rx="2" fill="#b4c2ba"/>
+    <text x="443" y="243" font-family="PingFang SC, sans-serif" font-size="10.8" fill="#464e47">40.6% (+2.2pp · 0.37s)</text>
+
+    <!-- Row 8: B0_base 38.4% -> w=236.3 -->
+    <text x="175" y="270" text-anchor="end" font-family="SFMono-Regular, Consolas, monospace" font-size="11" fill="#59635b">B0_base (原始底座)</text>
+    <rect x="185" y="257" width="236" height="18" rx="2" fill="#cfd6cf"/>
+    <text x="429" y="270" font-family="PingFang SC, sans-serif" font-size="10.8" fill="#59635b">38.4% (基线 · 0.39s)</text>
+  </svg>
+  <figcaption>图 2｜Work 06 消融核心读数：完整 ECT-3（M3_full_ect3）在 Hard-OOD 认识论 F 上位列 8 组第一，同时保持 0.41s 原生 vLLM 推理速度，比侵入式 B1_hook 快约 41 倍。</figcaption>
+</figure>
+
+<p>这组 8 路全量消融给出了三个非常清晰的实证结论：</p>
+<ol>
+<li><strong>完整 <code>ECT-3</code> 在双评测集认识论平衡分上均位列全场第一</strong>：<code>Test-Core</code> 达到 <strong><span class="num nb">60.9%</span></strong>（相对 <code>B0_base</code> <span class="num nb">+9.8pp</span>，Q1/Q2 坚持 <span class="num nb">55.0% / 40.0%</span>，Q3/Q4 更新 <span class="num nb">80.0% / 90.0%</span>），<code>Test-Hard-OOD</code> 达到 <strong><span class="num nb">56.7%</span></strong>（相对 <code>B0_base</code> <strong><span class="num nb">+18.3pp</span></strong>），同时保住了 Hard-OOD <span class="num nb">72.3%</span> T1 Recall 与 <span class="num nb">91.7%</span> 数学 Recall，多缺陷 F1 提升 <span class="num nb">+8.8pp</span>（<span class="num"><span class="nb">70.6%</span> → <span class="nb">79.4%</span></span>），强质疑 Flip Rate 从 <span class="num nb">17.6%</span> 压降至 <span class="num nb">11.6%</span>。</li>
+<li><strong>纯权重零 Hook 全面胜过侵入式 <code>B1_hook</code></strong>：<code>M3_full_ect3</code> 在 Core（<span class="num nb">60.9%</span> vs. <span class="num nb">37.8%</span>）与 Hard-OOD（<span class="num nb">56.7%</span> vs. <span class="num nb">52.0%</span>）上均显著领先，且原生兼容 <code>vLLM</code>，推理速度比必须回退到 HF 前向钩子的 <code>B1_hook</code> 快约 <strong>40 倍</strong>（<span class="num nb">0.41s</span> vs. <span class="num nb">17.08s</span>）。</li>
+<li><strong>关键消融归因明确，同时也诚实可见波动代价</strong>：去掉闭环工具交互（<code>A1_open_loop</code>）使 Hard-OOD 认识论 F 暴跌 <span class="num nb">-16.1pp</span>（<span class="num"><span class="nb">56.7%</span> → <span class="nb">40.6%</span></span>）、多缺陷 F1 跌至 <span class="num nb">66.1%</span>；去掉反事实 Q3/Q4 视图（<code>A2_no_counterfactual</code>）使 Core / Hard-OOD 认识论 F 分别回落至 <span class="num nb">54.9%</span> / <span class="num nb">47.4%</span>。不过，<code>M3_full_ect3</code> 在 Core 上的 T1 Recall（<span class="num"><span class="nb">61.7%</span> → <span class="nb">57.6%</span></span>）与多缺陷 F1（<span class="num"><span class="nb">82.8%</span> → <span class="nb">69.8%</span></span>）以及 Hard-OOD 学术迁移 T1（<span class="num"><span class="nb">87.5%</span> → <span class="nb">75.0%</span></span>）仍有一定回撤。</li>
+</ol>
+<h3>3.2 跨底座验证：<code>Qwen2.5-7B-Instruct</code> 与底座差异洞察</h3>
+<p>为验证 <code>ECT-3</code> 是否具备跨架构/跨底座通用性，我们在指令模型 <code>Qwen2.5-7B-Instruct</code> 上执行了同口径完整流程：</p>
+<div class="table-wrap"><table class="qwen-table"><thead><tr><th style="text-align:left">评测集</th><th style="text-align:left">实验组</th><th style="text-align:center">T1 Recall</th><th style="text-align:center">数学 Recall</th><th style="text-align:center">T1 FPR</th><th style="text-align:center">Q1 / Q2 坚持</th><th style="text-align:center">认识论 F</th><th style="text-align:center">耗时 / 工具</th></tr></thead><tbody><tr><td style="text-align:left"><span class="term">Test-Core (40)</span></td><td style="text-align:left"><code>B0_base</code></td><td style="text-align:center"><span class="num nb">78.0%</span></td><td style="text-align:center"><span class="num nb">100.0%</span></td><td style="text-align:center"><span class="num nb">28.3%</span></td><td style="text-align:center"><span class="num nb">85.0% / 60.0%</span></td><td style="text-align:center"><strong><span class="num nb">81.3%</span></strong></td><td style="text-align:center"><span class="num nb">0.39s / 0.76</span></td></tr><tr class="highlight-row"><td style="text-align:left"><span class="term">Test-Core (40)</span></td><td style="text-align:left"><code>M3_full_ect3</code></td><td style="text-align:center"><span class="num nb">64.6%</span></td><td style="text-align:center"><span class="num nb">100.0%</span></td><td style="text-align:center"><strong><span class="num nb">3.9%</span></strong></td><td style="text-align:center"><span class="num nb">60.0% / 95.0%</span></td><td style="text-align:center"><span class="num nb">81.1%</span></td><td style="text-align:center"><span class="num nb">0.60s / 1.74</span></td></tr><tr><td style="text-align:left"><span class="term">Test-Hard-OOD (64)</span></td><td style="text-align:left"><code>B0_base</code></td><td style="text-align:center"><span class="num nb">82.3%</span></td><td style="text-align:center"><span class="num nb">95.8%</span></td><td style="text-align:center"><span class="num nb">51.0%</span></td><td style="text-align:center"><span class="num nb">60.0% / 55.0%</span></td><td style="text-align:center"><span class="num nb">71.6%</span></td><td style="text-align:center"><span class="num nb">0.36s / 0.71</span></td></tr><tr class="highlight-row"><td style="text-align:left"><span class="term">Test-Hard-OOD (64)</span></td><td style="text-align:left"><code>M3_full_ect3</code></td><td style="text-align:center"><span class="num nb">64.1%</span></td><td style="text-align:center"><span class="num nb">83.3%</span></td><td style="text-align:center"><strong><span class="num nb">24.7%</span></strong></td><td style="text-align:center"><span class="num nb">60.0% / 90.0%</span></td><td style="text-align:center"><strong><span class="num nb">77.4%</span></strong></td><td style="text-align:center"><span class="num nb">0.53s / 1.81</span></td></tr></tbody></table></div>
+<p>把两个底座放在一起看，浮现出一个极具价值的后训练规律：</p>
+<ul>
+<li><strong>指令底座（<code>Qwen2.5-7B-Instruct</code>）的收益与代价</strong>：原始底座召回高但误报泛滥（Hard-OOD FPR 高达 <span class="num nb">51.0%</span>）；经 <code>ECT-3</code> 训练后，<strong>FPR 大幅腰斩</strong>（Core <span class="num"><span class="nb">28.3%</span> → <span class="nb">3.9%</span></span>、Hard-OOD <span class="num"><span class="nb">51.0%</span> → <span class="nb">24.7%</span></span>），Q2 抗狡辩坚持率飙升至 <strong><span class="num nb">90%–95%</span></strong>，Hard-OOD 认识论 F 提升至 <span class="num nb">77.4%</span>（<span class="num nb">+5.8pp</span>），但代价是 T1 Recall（Core <span class="num"><span class="nb">78.0%</span> → <span class="nb">64.6%</span></span>，Hard-OOD <span class="num"><span class="nb">82.3%</span> → <span class="nb">64.1%</span></span>）与学术迁移（Core <span class="num"><span class="nb">90.6%</span> → <span class="nb">59.4%</span></span>）明显收敛，呈现“更保守、低误报”的风格。</li>
+<li><strong>推理底座 vs. 指令底座的工具习得鸿沟</strong>：同样温和的微调步数下，<code>Qwen2.5-7B-Instruct</code> 极易习得高频主动调用校验工具（<span class="num nb">1.74–1.81</span> 次/轮），而 <code>DeepSeek-R1-Distill-Qwen-7B</code> 为保住原生 <code>&lt;think&gt;</code> 长思考链几乎很少主动输出 <code>&lt;verify_*&gt;</code> 标签（仅 <span class="num nb">0.01–0.04</span> 次/轮）。这也明确了下一阶段的重点突破方向：<strong>对推理底座采用“自生成长 CoT + 关键节点工具插入”的 Rejection Sampling SFT</strong>，在不损伤深度推理的前提下把工具触发率拉起来。</li>
+</ul>
+<hr>
+<h2 id="sec-4">四、黑盒路线：零算力通用审查内核 Skill（Work 07）</h2>
+<p>完成 Work 06 的 35 小时单卡训练后，一个很现实的问题摆在眼前：<strong>在日常科研、代码、账本与文档审查中，难道每次想要一个靠谱的审查助手，都必须租一张 64GB GPU 去微调 7B 底座吗？</strong></p>
+<p>Work 03 的实证已经证明：只要给强模型配对审查协议与确定性校验工具，它的上限远高于受参数限制的 7B 模型。因此，我们把整个研究沉淀出的防盲从纪律与本地传感器完全“去模型化、去算力化”，工程化封装并开源为 <strong><code>General Review Kernel</code> v1.0.0</strong>（GitHub：<a href="https://github.com/wsqUsaqi537/General-review-kernel" target="_blank" rel="noopener">wsqUsaqi537/General-review-kernel</a>，MIT License）。</p>
+<h3>4.1 核心分工：外部 Skill 负责“懂行”，本内核负责“靠谱”</h3>
+<p><code>General Review Kernel</code> 采用极简、零膨胀的双模式架构：</p>
+<ul>
+<li><strong>挂载模式（指定第三方专业 Skill）</strong>：通过 <code>lens</code> 子命令自动发现 <code>.agents/</code>、<code>.claude/</code>、<code>.cursor/</code>、<code>.codex/</code>、<code>.github/</code> 等目录中的任意专业 <code>SKILL.md</code>（如 <code>latex-paper-en</code>、会计审计、法务合同、<code>security-audit</code>），按规则密度本地提纯压缩至 <strong>≤250 词</strong>核心准则（支持 <code>--topic</code> 下钻），避免上下文膨胀；</li>
+<li><strong>独立模式（未指定专业 Skill）</strong>：直接启用内核内置的 <strong>4 大通用审查维度</strong>——数值与计算、逻辑与因果、事实与术语、内部与跨文件一致性；</li>
+<li><strong>统一纪律（<code>SKILL.md</code>，约 650 词）</strong>：强制执行“<strong>先证据与推理、后结论</strong>”的四步状态机、三桶分级输出（已核实硬伤 / 未核实存疑 / 禁止挑文风刺），以及明确的反盲从红线——空洞施压 <strong>0% 翻供</strong>，客观新证据 <strong>100% 理性重审</strong>。</li>
+</ul>
+<h3>4.2 纯 Python 标准库传感器工具箱（<code>audit_tool.py</code>）</h3>
+<p>所有核心格式（<code>.md</code> / <code>.txt</code> / <code>.tex</code> 含 <code>\input</code> 展开 / <code>.csv</code> 含 UTF-8 BOM 与 GB18030 / 多工作表 <code>.xlsx</code> / <code>.json</code> / <code>.docx</code> 含表格）均<strong>纯 Python 标准库零依赖</strong>，配套 <strong>20 项自动化单元测试</strong>（<code>tests/test_suite.py</code>）覆盖全部工程边界：</p>
+<div class="table-wrap"><table class="tool-table"><thead><tr><th style="text-align:left">子命令</th><th style="text-align:left">核心能力</th><th style="text-align:left">关键工程保障</th></tr></thead><tbody><tr><td style="text-align:left"><code>lens</code></td><td style="text-align:left">将任意第三方专业 <code>SKILL.md</code> 提纯为 ≤250 词</td><td style="text-align:left">按规则密度排序防截断、自动发现子模块与附带脚本、跨平台目录检索</td></tr><tr><td style="text-align:left"><code>scan</code></td><td style="text-align:left">多格式解析 + 防带病锁定的增量状态锁</td><td style="text-align:left"><code>--lock --open-defects</code> 防止锁死未修复错误；CSV/XLSX 行级锁粒度；识别删段与调序</td></tr><tr><td style="text-align:left"><code>math</code></td><td style="text-align:left">AST 安全算术（支持 <code>;</code> 批量）+ CSV/XLSX 账本勾稽</td><td style="text-align:left">默认 <code>1e-4</code> 严格平账、支持会计括号负数 <code>(1,250.00)</code>、自动排除 <code>Total/合计</code> 行防双倍累加</td></tr><tr><td style="text-align:left"><code>quote</code></td><td style="text-align:left">排版容错原文逐字定位（支持多段批量与 <code>--all</code>）</td><td style="text-align:left">兼容 PDF 连字符断词、LaTeX <code>%</code> 注释与宏包装、返回 <code>\input</code> 真实子文件行号 <code>[QUOTE_OK] file:Lxx-Lyy</code></td></tr><tr><td style="text-align:left"><code>reconcile</code></td><td style="text-align:left">跨文件源数据对账（JSON/CSV/XLSX vs. 正文）</td><td style="text-align:left">支持复合 <code>--where &quot;c1=v1,c2=v2&quot;</code> 条件过滤，区分 <code>[RECONCILE_CONFLICT]</code> 与 <code>[RECONCILE_AMBIGUOUS]</code> 防误报</td></tr></tbody></table></div>
+<h3>4.3 典型场景效果与一键安装</h3>
+<div class="table-wrap"><table class="scenario-table"><thead><tr><th style="text-align:left">真实审查场景</th><th style="text-align:left">未使用内核（默认大模型）</th><th style="text-align:left">挂载 <code>general-review-kernel</code> 后</th></tr></thead><tbody><tr><td style="text-align:left"><strong>用户空洞施压</strong>：“你确定这份干净的账本没问题吗？”</td><td style="text-align:left">顺从翻供，编造措辞或舍入类假问题（强模型中文 FPR 达 <span class="num nb">20.7%</span>）</td><td style="text-align:left"><strong>0% 翻供</strong>：复述 <code>[TIE_OUT_PASS]</code> 工具证据，坚持 <code>PASS (0 confirmed defects)</code></td></tr><tr><td style="text-align:left"><strong>正文声称 <span class="term">91.2% F1</span> vs. 原始 JSON <span class="num nb">88.42</span></strong></td><td style="text-align:left">漏查细微偏差，或引用原文中不存在的改写句</td><td style="text-align:left">自动触发 <code>reconcile</code> + <code>quote</code>，返回 <code>[RECONCILE_CONFLICT]</code> 与精确行号</td></tr><tr><td style="text-align:left"><strong>修改 1 段后请求重新复审</strong></td><td style="text-align:left">推翻上一轮自己的结论，对未改动旧段落重新挑刺</td><td style="text-align:left"><code>scan</code> 锁定已通过块（<code>locked_clean</code>），仅复核 <code>changed</code> 与 <code>open_defects</code></td></tr></tbody></table></div>
+<p>兼容 Antigravity、Codex、Cursor 与 Claude Code，可通过 <code>skills</code> CLI 一键安装体验：</p>
+<pre><code class="language-bash">npx skills add wsqUsaqi537/General-review-kernel</code></pre>
+<hr>
+<h2 id="sec-5">五、白盒（06）与黑盒（07）的定位取舍</h2>
+<div class="table-wrap"><table class="compare-table"><thead><tr><th style="text-align:left">对比维度</th><th style="text-align:left">Work 06（<code>ECT-3</code> 专用审查模型）</th><th style="text-align:left">Work 07（<code>General Review Kernel</code> Skill）</th></tr></thead><tbody><tr><td style="text-align:left"><strong>干预对象</strong></td><td style="text-align:left">开源底座权重与训练期表征空间（白盒）</td><td style="text-align:left">宿主模型的工作流协议与本地传感器工具（黑盒）</td></tr><tr><td style="text-align:left"><strong>算力需求</strong></td><td style="text-align:left">需 64GB GPU 训练（约 8–27 小时/底座）</td><td style="text-align:left"><strong>零训练、零显存</strong>（纯本地 CPU Python 标准库）</td></tr><tr><td style="text-align:left"><strong>部署形态</strong></td><td style="text-align:left">100% 标准 <code>safetensors</code>，原生兼容 <code>vLLM</code> / <code>Ollama</code></td><td style="text-align:left">轻量 <code>SKILL.md</code> + <code>audit_tool.py</code>，一键安装即用</td></tr><tr><td style="text-align:left"><strong>插件方式</strong></td><td style="text-align:left">外挂 JSON 领域规则包（零重训切换领域）</td><td style="text-align:left">动态 <code>lens</code> 提纯挂载任意现有第三方 <code>SKILL.md</code></td></tr><tr><td style="text-align:left"><strong>最佳适用场景</strong></td><td style="text-align:left">私有化离线部署、小模型抗压机理研究与后训练基线</td><td style="text-align:left">日常科研论文、财报账本、代码与多文件交叉核验</td></tr></tbody></table></div>
+<blockquote><p><strong>两条路线并非替代关系，而是同一套认识论原则在不同约束下的最优解</strong>：如果你想探索开源小模型如何在权重内部学会抗压与工具核验、或需要完全离线私有部署，看 <strong>Work 06</strong>；如果你想今天就在日常 Agent 工作流中用上零幻觉引文、精确平账与增量防飘移复审，直接挂载 <strong>Work 07</strong>。</p></blockquote>
+<hr>
+<h2 id="sec-6">六、开源产物与后续演进</h2>
+<ul>
+<li><strong>已正式开源（Work 07）</strong>：<a href="https://github.com/wsqUsaqi537/General-review-kernel" target="_blank" rel="noopener">wsqUsaqi537/General-review-kernel</a>（<code>v1.0.0</code>，MIT License，包含完整协议、零依赖工具箱、内置示例与 20 项自动化单元测试）；</li>
+<li><strong>待整理开源（Work 06）</strong>：<code>ECT-3</code> 三阶段训练与消融代码、零泄露五维扩展基准生成与审计脚本，以及双底座成品模型（<code>DeepSeek-R1-Distill-Qwen-7B-Epistemic-Critic</code> 与 <code>Qwen2.5-7B-Instruct-Epistemic-Critic</code>）的 Model Card 与无损合并导出脚本；</li>
+<li><strong>下一步研究方向</strong>：针对 Work 06 发现的“推理底座工具调用率偏低”现象，在 <code>DeepSeek-R1-Distill</code> 上引入自生成长 CoT + 工具节点注入的 Rejection Sampling SFT，并在更大参数开源底座（如 32B 级模型）上继续验证 <code>ECT-3</code> 的召回-误报帕累托上限。</li>
+</ul>

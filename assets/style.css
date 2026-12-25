@@ -229,6 +229,20 @@ main { min-height: calc(100vh - 210px); }
 .reading-page .prose table.tier-table td:nth-child(3),
 .reading-page .prose table.tier-table td:nth-child(4),
 .reading-page .prose table.tier-table td:nth-child(5) { white-space: nowrap; }
+.reading-page .prose h4 { font-size: 15px; font-weight: 600; margin: 22px 0 10px; color: #2a3d35; }
+.reading-page .prose tbody tr.highlight-row { background: #eef3ec; }
+.reading-page .prose table.ablation-table,
+.reading-page .prose table.qwen-table { font-size: 12.6px; }
+.reading-page .prose table.ablation-table th,
+.reading-page .prose table.ablation-table td,
+.reading-page .prose table.qwen-table th,
+.reading-page .prose table.qwen-table td { padding: 8.5px 8px; white-space: nowrap; }
+.reading-page .prose table.ablation-table td:nth-child(1),
+.reading-page .prose table.qwen-table td:nth-child(1) { white-space: normal; min-width: 138px; }
+.reading-page .prose table.tool-table td:nth-child(1),
+.reading-page .prose table.compare-table td:nth-child(1) { white-space: nowrap; font-weight: 600; }
+.reading-page .prose pre { background: #efefe8; border: 1px solid #d4d8cf; border-radius: 4px; padding: 14px 18px; font-size: 13.2px; line-height: 1.65; margin: 18px 0 22px; }
+.reading-page .prose pre code { background: transparent; border: 0; padding: 0; color: #1c2e27; }
 .reading-page .article-figure, .reading-page .roadmap-figure { margin: 26px 0 30px; padding: 14px; background: #fcfcf9; border: 1px solid #d4d8cf; border-radius: 4px; }
 .reading-page .roadmap-figure { padding: 0; background: transparent; border: 0; }
 .reading-page .article-figure img { display: block; margin: 0 auto; border-radius: 2px; }
